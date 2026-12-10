@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#12151b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>아두보이 에뮬레이터</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <script type="module" crossorigin src="./assets/index-BAEYTMsH.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CVCTIlau.css">
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="dot"></span>
+          <span>아두보이 에뮬레이터</span>
+        </div>
+        <div class="actions">
+          <button id="load" class="action primary" type="button">게임 열기</button>
+          <button id="reset" class="action" type="button">리셋</button>
+          <button id="pause" class="action" type="button" aria-pressed="false">일시정지</button>
+        </div>
+      </header>
+
+      <main class="device" id="device">
+        <div class="screen-frame">
+          <canvas id="screen" width="128" height="64" aria-label="아두보이 화면"></canvas>
+          <div class="screen-shine"></div>
+        </div>
+
+        <div class="controls">
+          <div class="dpad">
+            <button class="pad up" data-btn="up" type="button" aria-label="위">▲</button>
+            <button class="pad left" data-btn="left" type="button" aria-label="왼쪽">◀</button>
+            <button class="pad center" type="button" disabled aria-hidden="true"></button>
+            <button class="pad right" data-btn="right" type="button" aria-label="오른쪽">▶</button>
+            <button class="pad down" data-btn="down" type="button" aria-label="아래">▼</button>
+          </div>
+          <div class="ab">
+            <button class="key b" data-btn="b" type="button" aria-label="B 버튼">B</button>
+            <button class="key a" data-btn="a" type="button" aria-label="A 버튼">A</button>
+          </div>
+        </div>
+      </main>
+
+      <footer class="status">
+        <span id="game-name">데모 게임</span>
+        <span id="fps">0 fps</span>
+      </footer>
+
+      <p class="hint" id="hint">
+        .hex 또는 .arduboy 파일을 화면으로 끌어다 놓으세요. 키보드는 방향키, Z=A, X=B 입니다.
+      </p>
+    </div>
+
+    <div class="drop" id="drop" hidden><span>여기에 게임 파일을 놓으세요</span></div>
+
+    <input id="file" type="file" accept=".hex,.arduboy,.zip" hidden />
+  </body>
+</html>

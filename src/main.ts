@@ -1,0 +1,312 @@
+import './style.css';
+import demoHex from './game/demo.hex?raw';
+import { Arduboy, BTN, CYCLES_PER_FRAME } from './avr/machine';
+import { parseIntelHex } from './avr/hex';
+import { isZip, readZip } from './avr/zip';
+
+const FRAME_MS = 1000 / 60;
+const EEPROM_PREFIX = 'arduboy-eeprom:';
+
+const canvas = document.getElementById('screen') as HTMLCanvasElement;
+const ctx = canvas.getContext('2d', { alpha: false })!;
+const image = ctx.createImageData(128, 64);
+const pixels = image.data;
+const LIT = [0xe9, 0xf4, 0xff];
+const DARK = [0x08, 0x0b, 0x10];
+for (let i = 0; i < 128 * 64; i++) {
+  pixels[i * 4] = DARK[0];
+  pixels[i * 4 + 1] = DARK[1];
+  pixels[i * 4 + 2] = DARK[2];
+  pixels[i * 4 + 3] = 255;
+}
+
+const boy = new Arduboy();
+const buttons = new Set<string>();
+const gameNameEl = document.getElementById('game-name')!;
+const fpsEl = document.getElementById('fps')!;
+const pauseButton = document.getElementById('pause') as HTMLButtonElement;
+const hintEl = document.getElementById('hint')!;
+const fileInput = document.getElementById('file') as HTMLInputElement;
+const dropEl = document.getElementById('drop')!;
+
+let running = true;
+let eepromSaveTimer = 0;
+let currentGame = 'demo';
+let accumulator = 0;
+let lastTime = performance.now();
+let frameCounter = 0;
+let fpsTimer = 0;
+
+/* ------------------------------------------------------------------ */
+/* Screen                                                             */
+/* ------------------------------------------------------------------ */
+
+function blit(pixelData: Uint8Array): void {
+  for (let i = 0; i < 128 * 64; i++) {
+    const on = pixelData[i] !== 0;
+    const o = i * 4;
+    pixels[o] = on ? LIT[0] : DARK[0];
+    pixels[o + 1] = on ? LIT[1] : DARK[1];
+    pixels[o + 2] = on ? LIT[2] : DARK[2];
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+function draw(): void {
+  const display = boy.display;
+  if (!display.dirty) return;
+  blit(display.render());
+}
+
+/* ------------------------------------------------------------------ */
+/* Buttons                                                            */
+/* ------------------------------------------------------------------ */
+
+function buttonMask(): number {
+  let mask = 0;
+  if (buttons.has('up')) mask |= BTN.UP;
+  if (buttons.has('right')) mask |= BTN.RIGHT;
+  if (buttons.has('down')) mask |= BTN.DOWN;
+  if (buttons.has('left')) mask |= BTN.LEFT;
+  if (buttons.has('a')) mask |= BTN.A;
+  if (buttons.has('b')) mask |= BTN.B;
+  return mask;
+}
+
+function applyButtons(): void {
+  boy.setButtons(buttonMask());
+  document.querySelectorAll<HTMLElement>('[data-btn]').forEach((el) => {
+    el.classList.toggle('on', buttons.has(el.dataset.btn!));
+  });
+}
+
+const KEY_MAP: Record<string, string> = {
+  ArrowUp: 'up',
+  ArrowRight: 'right',
+  ArrowDown: 'down',
+  ArrowLeft: 'left',
+  KeyZ: 'a',
+  KeyA: 'a',
+  Enter: 'a',
+  Space: 'a',
+  KeyX: 'b',
+  KeyS: 'b',
+};
+
+window.addEventListener('keydown', (event) => {
+  const name = KEY_MAP[event.code];
+  if (!name) return;
+  event.preventDefault();
+  if (!buttons.has(name)) {
+    buttons.add(name);
+    applyButtons();
+  }
+});
+
+window.addEventListener('keyup', (event) => {
+  const name = KEY_MAP[event.code];
+  if (!name) return;
+  event.preventDefault();
+  buttons.delete(name);
+  applyButtons();
+});
+
+document.querySelectorAll<HTMLElement>('[data-btn]').forEach((el) => {
+  const name = el.dataset.btn!;
+  const press = (event: PointerEvent) => {
+    event.preventDefault();
+    el.setPointerCapture?.(event.pointerId);
+    buttons.add(name);
+    applyButtons();
+  };
+  const release = (event: PointerEvent) => {
+    event.preventDefault();
+    buttons.delete(name);
+    applyButtons();
+  };
+  el.addEventListener('pointerdown', press);
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointercancel', release);
+  el.addEventListener('lostpointercapture', release);
+  el.addEventListener('contextmenu', (event) => event.preventDefault());
+});
+
+/* ------------------------------------------------------------------ */
+/* Games                                                              */
+/* ------------------------------------------------------------------ */
+
+function eepromKey(name: string): string {
+  return EEPROM_PREFIX + name;
+}
+
+function loadEeprom(name: string): void {
+  try {
+    const stored = localStorage.getItem(eepromKey(name));
+    if (!stored) {
+      boy.setEeprom(new Uint8Array(1024).fill(0xff));
+      return;
+    }
+    const raw = atob(stored);
+    const data = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+    boy.setEeprom(data);
+  } catch {
+    boy.setEeprom(new Uint8Array(1024).fill(0xff));
+  }
+}
+
+function saveEeprom(): void {
+  try {
+    const data = boy.eeprom;
+    let text = '';
+    for (let i = 0; i < data.length; i++) text += String.fromCharCode(data[i]);
+    localStorage.setItem(eepromKey(currentGame), btoa(text));
+  } catch {
+    /* storage may be full or blocked */
+  }
+}
+
+boy.onEepromChange = () => {
+  window.clearTimeout(eepromSaveTimer);
+  eepromSaveTimer = window.setTimeout(saveEeprom, 400);
+};
+
+function startGame(hexText: string, name: string): void {
+  const flash = parseIntelHex(hexText);
+  currentGame = name;
+  boy.loadProgram(flash);
+  loadEeprom(name);
+  gameNameEl.textContent = name;
+  accumulator = 0;
+  lastTime = performance.now();
+  running = true;
+  pauseButton.textContent = '일시정지';
+  pauseButton.setAttribute('aria-pressed', 'false');
+  draw();
+}
+
+function fileNameOf(file: File): string {
+  return file.name.replace(/\.(hex|arduboy|zip)$/i, '') || '게임';
+}
+
+async function openFile(file: File): Promise<void> {
+  try {
+    const buffer = new Uint8Array(await file.arrayBuffer());
+    let name = fileNameOf(file);
+
+    if (isZip(buffer)) {
+      const entries = await readZip(buffer);
+      const info = entries.find((entry) => entry.name.toLowerCase().endsWith('info.json'));
+      if (info) {
+        try {
+          const json = JSON.parse(new TextDecoder().decode(info.data));
+          if (typeof json.title === 'string' && json.title.trim()) name = json.title.trim();
+          else if (typeof json.name === 'string' && json.name.trim()) name = json.name.trim();
+        } catch {
+          /* keep the file name */
+        }
+      }
+      const hex = entries.find((entry) => entry.name.toLowerCase().endsWith('.hex'));
+      if (!hex) throw new Error('.arduboy 파일 안에 .hex 가 없습니다');
+      startGame(new TextDecoder().decode(hex.data), name);
+    } else {
+      startGame(new TextDecoder().decode(buffer), name);
+    }
+    hintEl.textContent = '방금 연 게임: ' + name;
+  } catch (error) {
+    hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
+  }
+}
+
+document.getElementById('load')!.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files?.[0];
+  if (file) void openFile(file);
+  fileInput.value = '';
+});
+
+document.getElementById('reset')!.addEventListener('click', () => {
+  boy.powerOn();
+  applyButtons();
+  draw();
+});
+
+pauseButton.addEventListener('click', () => {
+  running = !running;
+  pauseButton.textContent = running ? '일시정지' : '계속';
+  pauseButton.setAttribute('aria-pressed', String(!running));
+  lastTime = performance.now();
+  accumulator = 0;
+});
+
+/* drag and drop */
+let dragDepth = 0;
+window.addEventListener('dragenter', (event) => {
+  event.preventDefault();
+  dragDepth++;
+  dropEl.hidden = false;
+});
+window.addEventListener('dragover', (event) => event.preventDefault());
+window.addEventListener('dragleave', (event) => {
+  event.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropEl.hidden = true;
+});
+window.addEventListener('drop', (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  dropEl.hidden = true;
+  const file = event.dataTransfer?.files?.[0];
+  if (file) void openFile(file);
+});
+
+/* ------------------------------------------------------------------ */
+/* Main loop                                                          */
+/* ------------------------------------------------------------------ */
+
+function tick(now: number): void {
+  requestAnimationFrame(tick);
+
+  const elapsed = Math.min(now - lastTime, 100);
+  lastTime = now;
+
+  if (running) {
+    accumulator += elapsed;
+    let steps = 0;
+    while (accumulator >= FRAME_MS && steps < 2) {
+      boy.runFrame(CYCLES_PER_FRAME);
+      accumulator -= FRAME_MS;
+      steps++;
+    }
+    if (accumulator > FRAME_MS * 3) accumulator = 0;
+    draw();
+  }
+
+  frameCounter++;
+  fpsTimer += elapsed;
+  if (fpsTimer >= 500) {
+    fpsEl.textContent = Math.round((frameCounter * 1000) / fpsTimer) + ' fps';
+    frameCounter = 0;
+    fpsTimer = 0;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  lastTime = performance.now();
+  accumulator = 0;
+});
+
+startGame(demoHex, 'demo');
+requestAnimationFrame(tick);
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {
+      /* offline install is a bonus, not a requirement */
+    });
+  });
+}
+
+if (import.meta.env.DEV) {
+  (window as unknown as { arduboy: Arduboy }).arduboy = boy;
+}

@@ -1,0 +1,16 @@
+{
+  "name": "아두보이 에뮬레이터",
+  "short_name": "아두보이",
+  "description": "안드로이드 브라우저에서 도는 아두보이(Arduboy) 에뮬레이터",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0d1015",
+  "theme_color": "#12151b",
+  "lang": "ko",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
