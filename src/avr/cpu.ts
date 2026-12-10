@@ -295,14 +295,17 @@ export class Avr {
           this.writeMulResult(res);
           return 2;
         }
-        if ((op & 0xff88) === 0x0300) {
+        if ((op & 0xff00) === 0x0300) {
           // MULSU / FMUL / FMULS / FMULSU
           const dd = 16 + ((op >> 4) & 0x07);
           const rr = 16 + (op & 0x07);
-          const a = op & 0x80 ? (mem[dd] << 24) >> 24 : mem[dd];
-          const b = op & 0x08 ? (mem[rr] << 24) >> 24 : mem[rr];
+          // MULSU and FMULSU take a signed first operand, FMULS both
+          const aSigned = (op & 0x80) !== 0 || (op & 0x08) === 0;
+          const bSigned = (op & 0x80) !== 0;
+          const a = aSigned ? (mem[dd] << 24) >> 24 : mem[dd];
+          const b = bSigned ? (mem[rr] << 24) >> 24 : mem[rr];
           let res = a * b;
-          if (op & 0x88) res <<= 1; // FMUL family is fractional
+          if (op & 0x08) res <<= 1; // FMUL family is fractional
           this.writeMulResult(res);
           return 2;
         }
@@ -365,8 +368,9 @@ export class Avr {
         this.setZN(res);
         return 1;
       }
-      case 0x8: {
-        // LDD / STD with displacement
+      case 0x8:
+      case 0xa: {
+        // LDD / STD with displacement, base Y when bit 3 is set, else Z
         const q = ((op >> 8) & 0x20) | ((op >> 7) & 0x18) | (op & 0x07);
         const base = op & 0x0008 ? mem[28] | (mem[29] << 8) : mem[30] | (mem[31] << 8);
         const addr = (base + q) & 0xffff;
@@ -379,8 +383,6 @@ export class Avr {
       }
       case 0x9:
         return this.execute9(op, d);
-      case 0xa:
-        return 1; // unused on classic AVR
       case 0xb: {
         // IN / OUT
         const a = (op & 0x0f) | ((op >> 5) & 0x30);
@@ -824,7 +826,6 @@ export class Avr {
   }
 
   private opAdd(a: number, b: number, dest: number, useCarry: boolean): number {
-    const oldZ = this.sreg & Z;
     const carry = useCarry && this.sreg & C ? 1 : 0;
     const res = a + b + carry;
     const r8 = res & 0xff;
@@ -833,8 +834,8 @@ export class Avr {
     if (res > 0xff) f |= C;
     if (~(a ^ b) & (a ^ r8) & 0x80) f |= V;
     if (r8 & 0x80) f |= N;
-    // ADC keeps the old zero flag so multi byte compares work
-    if (r8 === 0 && (!useCarry || oldZ)) f |= Z;
+    // ADC sets Z from the result alone; only SBC and CPC keep the old Z
+    if (r8 === 0) f |= Z;
     if (!!(f & N) !== !!(f & V)) f |= S;
     this.sreg = f;
     if (dest !== NO_STORE) this.mem[dest] = r8;
