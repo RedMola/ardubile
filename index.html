@@ -19,6 +19,7 @@
           <span>아두보이 에뮬레이터</span>
         </div>
         <div class="actions">
+          <button id="mode" class="action" type="button" aria-pressed="false">조이스틱 모드</button>
           <button id="load" class="action primary" type="button">게임 열기</button>
           <button id="reset" class="action" type="button">리셋</button>
           <button id="pause" class="action" type="button" aria-pressed="false">일시정지</button>
@@ -32,6 +33,11 @@
         </div>
 
         <div class="controls">
+          <div class="joystick" id="joystick" hidden>
+            <div class="stick-base" id="stick-base">
+              <div class="stick-knob" id="stick-knob"></div>
+            </div>
+          </div>
           <div class="dpad">
             <button class="pad up" data-btn="up" type="button" aria-label="위">▲</button>
             <button class="pad left" data-btn="left" type="button" aria-label="왼쪽">◀</button>

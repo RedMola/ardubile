@@ -22,12 +22,24 @@ for (let i = 0; i < 128 * 64; i++) {
 
 const boy = new Arduboy();
 const buttons = new Set<string>();
+let controlMode: 'dpad' | 'joystick' = 'dpad';
+try {
+  const saved = localStorage.getItem('arduboy-control-mode');
+  if (saved === 'joystick' || saved === 'dpad') controlMode = saved;
+} catch {
+  /* ignore */
+}
 const gameNameEl = document.getElementById('game-name')!;
 const fpsEl = document.getElementById('fps')!;
 const pauseButton = document.getElementById('pause') as HTMLButtonElement;
 const hintEl = document.getElementById('hint')!;
 const fileInput = document.getElementById('file') as HTMLInputElement;
 const dropEl = document.getElementById('drop')!;
+const modeButton = document.getElementById('mode') as HTMLButtonElement;
+const dpadEl = document.querySelector('.dpad') as HTMLElement;
+const joystickEl = document.getElementById('joystick') as HTMLElement;
+const stickBase = document.getElementById('stick-base') as HTMLElement;
+const stickKnob = document.getElementById('stick-knob') as HTMLElement;
 
 let running = true;
 let eepromSaveTimer = 0;
@@ -130,6 +142,94 @@ document.querySelectorAll<HTMLElement>('[data-btn]').forEach((el) => {
   el.addEventListener('lostpointercapture', release);
   el.addEventListener('contextmenu', (event) => event.preventDefault());
 });
+
+/* ------------------------------------------------------------------ */
+/* Control mode (D-pad / joystick)                                    */
+/* ------------------------------------------------------------------ */
+
+function applyMode(): void {
+  const joystick = controlMode === 'joystick';
+  dpadEl.hidden = joystick;
+  joystickEl.hidden = !joystick;
+  modeButton.textContent = joystick ? '방향키 모드' : '조이스틱 모드';
+  modeButton.setAttribute('aria-pressed', String(joystick));
+  try {
+    localStorage.setItem('arduboy-control-mode', controlMode);
+  } catch {
+    /* ignore */
+  }
+}
+
+modeButton.addEventListener('click', () => {
+  controlMode = controlMode === 'joystick' ? 'dpad' : 'joystick';
+  applyMode();
+});
+
+/* virtual joystick */
+let stickPointerId: number | null = null;
+const STICK_RADIUS = 50;
+const STICK_DEAD = 14;
+const STICK_DIRS = ['up', 'down', 'left', 'right'] as const;
+
+function setStick(dx: number, dy: number): void {
+  const dist = Math.hypot(dx, dy);
+  let cx = dx;
+  let cy = dy;
+  if (dist > STICK_RADIUS) {
+    cx = (dx / dist) * STICK_RADIUS;
+    cy = (dy / dist) * STICK_RADIUS;
+  }
+  stickKnob.style.transform = `translate(${cx}px, ${cy}px)`;
+  for (const d of STICK_DIRS) buttons.delete(d);
+  if (cx > STICK_DEAD) buttons.add('right');
+  if (cx < -STICK_DEAD) buttons.add('left');
+  if (cy < -STICK_DEAD) buttons.add('up');
+  if (cy > STICK_DEAD) buttons.add('down');
+  applyButtons();
+}
+
+function stickCenter(): { x: number; y: number } {
+  const r = stickBase.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+}
+
+function endStick(): void {
+  if (stickPointerId === null) return;
+  stickPointerId = null;
+  stickKnob.style.transform = '';
+  for (const d of STICK_DIRS) buttons.delete(d);
+  applyButtons();
+}
+
+stickBase.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  if (stickPointerId !== null) return;
+  stickPointerId = event.pointerId;
+  stickBase.setPointerCapture?.(event.pointerId);
+  const c = stickCenter();
+  setStick(event.clientX - c.x, event.clientY - c.y);
+});
+stickBase.addEventListener('pointermove', (event) => {
+  if (event.pointerId !== stickPointerId) return;
+  event.preventDefault();
+  const c = stickCenter();
+  setStick(event.clientX - c.x, event.clientY - c.y);
+});
+stickBase.addEventListener('pointerup', (event) => {
+  if (event.pointerId !== stickPointerId) return;
+  event.preventDefault();
+  endStick();
+});
+stickBase.addEventListener('pointercancel', (event) => {
+  if (event.pointerId !== stickPointerId) return;
+  endStick();
+});
+stickBase.addEventListener('lostpointercapture', () => {
+  endStick();
+});
+stickBase.addEventListener('contextmenu', (event) => event.preventDefault());
+
+applyMode();
 
 /* ------------------------------------------------------------------ */
 /* Games                                                              */
