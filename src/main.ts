@@ -6,11 +6,12 @@ import type { Ssd1306State } from './avr/display';
 import { Buzzer } from './audio';
 import { parseIntelHex } from './avr/hex';
 import { isZip, readZip } from './avr/zip';
-import { addRecent, clearRecent, listRecent, removeRecent, type RecentGame } from './history';
+import { addRecent, clearRecent, listRecent, removeRecent, type RecentEntry, type RecentGame } from './history';
 
 const FRAME_MS = 1000 / 60;
 const EEPROM_PREFIX = 'arduboy-eeprom:';
 const FX_SAVE_PREFIX = 'arduboy-fx-save:';
+const LAST_GAME_KEY = 'arduboy-last';
 
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d', { alpha: false })!;
@@ -39,6 +40,7 @@ const fpsEl = document.getElementById('fps')!;
 const pauseButton = document.getElementById('pause') as HTMLButtonElement;
 const hintEl = document.getElementById('hint')!;
 const fileInput = document.getElementById('file') as HTMLInputElement;
+const importInput = document.getElementById('import-file') as HTMLInputElement;
 const dropEl = document.getElementById('drop')!;
 const modeButton = document.getElementById('mode') as HTMLButtonElement;
 const soundButton = document.getElementById('sound') as HTMLButtonElement;
@@ -493,9 +495,17 @@ function nameFromFile(fileName: string): string {
   return fileName.replace(/\.(hex|arduboy|zip)$/i, '') || '게임';
 }
 
-/** Reads one game file and starts it. Returns the game name. */
-async function openBytes(buffer: Uint8Array, fileName: string): Promise<string> {
+interface GameMeta {
+  name: string;
+  author?: string;
+  version?: string;
+}
+
+/** Reads one game file and starts it. Returns the game metadata. */
+async function openBytes(buffer: Uint8Array, fileName: string): Promise<GameMeta> {
   let name = nameFromFile(fileName);
+  let author: string | undefined;
+  let version: string | undefined;
 
     if (isZip(buffer)) {
       const entries = await readZip(buffer);
@@ -513,6 +523,8 @@ async function openBytes(buffer: Uint8Array, fileName: string): Promise<string> 
           const json = JSON.parse(text.replace(/,(\s*[}\]])/g, '$1'));
           if (typeof json.title === 'string' && json.title.trim()) name = json.title.trim();
           else if (typeof json.name === 'string' && json.name.trim()) name = json.name.trim();
+          if (typeof json.author === 'string' && json.author.trim()) author = json.author.trim();
+          if (typeof json.version === 'string' && json.version.trim()) version = json.version.trim();
           if (Array.isArray(json.binaries)) {
             for (const binary of json.binaries) {
               if (!fxData && typeof binary.flashdata === 'string') fxData = entryFor(binary.flashdata);
@@ -531,22 +543,90 @@ async function openBytes(buffer: Uint8Array, fileName: string): Promise<string> 
   } else {
     startGame(new TextDecoder().decode(buffer), name);
   }
-  return name;
+  try {
+    localStorage.setItem(LAST_GAME_KEY, name);
+  } catch {
+    /* ignore */
+  }
+  return { name, author, version };
+}
+
+/** Wait for the game to draw something, then store a small preview. */
+function captureThumbnail(name: string, entry: RecentEntry): void {
+  let tries = 0;
+  const timer = window.setInterval(() => {
+    tries++;
+    if (currentGame !== name || tries > 12) {
+      window.clearInterval(timer);
+      return;
+    }
+    const g = canvas.getContext('2d');
+    if (!g) {
+      window.clearInterval(timer);
+      return;
+    }
+    const data = g.getImageData(0, 0, canvas.width, canvas.height).data;
+    let lit = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i] > 120) lit++;
+    if (lit < 20) return;
+    window.clearInterval(timer);
+    void addRecent({ ...entry, thumbnail: canvas.toDataURL('image/png') });
+  }, 250);
 }
 
 async function openFile(file: File): Promise<void> {
   try {
     const buffer = new Uint8Array(await file.arrayBuffer());
-    const name = await openBytes(buffer, file.name);
+    const meta = await openBytes(buffer, file.name);
+    const entry: RecentEntry = { ...meta, fileName: file.name, data: buffer.slice().buffer };
     try {
-      await addRecent({ name, fileName: file.name, data: buffer.slice().buffer });
+      await addRecent(entry);
+      captureThumbnail(meta.name, entry);
     } catch {
       /* the recent list is optional */
     }
-    hintEl.textContent = '방금 연 게임: ' + name;
+    hintEl.textContent = '방금 연 게임: ' + meta.name;
   } catch (error) {
     hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
   }
+}
+
+/** Save the running game so the next start can continue it. */
+function saveAutoState(): void {
+  try {
+    if (localStorage.getItem(LAST_GAME_KEY) !== currentGame) return;
+    saveSnapshot('auto', true);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Continue the last game, or start the demo. */
+async function boot(): Promise<void> {
+  try {
+    const last = localStorage.getItem(LAST_GAME_KEY);
+    if (last) {
+      const games = await listRecent();
+      const entry = games.find((game) => game.name === last);
+      if (entry) {
+        const meta = await openBytes(new Uint8Array(entry.data), entry.fileName);
+        const text = stateText(meta.name, 'auto');
+        if (text) {
+          try {
+            const state = JSON.parse(text) as SavedState;
+            if (state.game === meta.name) applySnapshot(state);
+          } catch {
+            /* start the game from the beginning */
+          }
+        }
+        hintEl.textContent = '이어서 시작: ' + meta.name;
+        return;
+      }
+    }
+  } catch {
+    /* fall through to the demo */
+  }
+  startGame(demoHex, 'demo');
 }
 
 /* ------------------------------------------------------------------ */
@@ -560,9 +640,49 @@ function openSheet(title: string): HTMLElement {
   return sheetBody;
 }
 
+let confirmResolve: ((ok: boolean) => void) | null = null;
+
 function closeSheet(): void {
   sheetEl.hidden = true;
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  if (resolve) resolve(false);
 }
+
+/** A yes/no question inside the sheet. WebView has no window.confirm. */
+function askConfirm(message: string, confirmLabel: string): Promise<boolean> {
+  const body = openSheet('확인');
+  const text = document.createElement('p');
+  text.className = 'sheet-note';
+  text.textContent = message;
+  const row = document.createElement('div');
+  row.className = 'confirm-row';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'mini-btn';
+  cancel.textContent = '취소';
+  const ok = document.createElement('button');
+  ok.type = 'button';
+  ok.className = 'mini-btn danger';
+  ok.textContent = confirmLabel;
+  row.append(cancel, ok);
+  body.append(text, row);
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+    cancel.addEventListener('click', () => {
+      confirmResolve = null;
+      closeSheet();
+      resolve(false);
+    });
+    ok.addEventListener('click', () => {
+      confirmResolve = null;
+      closeSheet();
+      resolve(true);
+    });
+  });
+  
+}
+
 
 document.getElementById('sheet-close')!.addEventListener('click', closeSheet);
 sheetEl.addEventListener('click', (event) => {
@@ -596,17 +716,39 @@ async function showRecent(): Promise<void> {
   for (const game of games) {
     const row = document.createElement('div');
     row.className = 'recent-row';
+    if (game.thumbnail) {
+      const thumb = document.createElement('img');
+      thumb.className = 'recent-thumb';
+      thumb.src = game.thumbnail;
+      thumb.alt = '';
+      row.append(thumb);
+    }
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'recent-open';
-    open.textContent = game.name;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'recent-name';
+    nameEl.textContent = game.name;
+    const metaEl = document.createElement('span');
+    metaEl.className = 'recent-meta';
+    const bits: string[] = [];
+    if (game.author) bits.push(game.author);
+    if (game.version) bits.push(game.version);
+    bits.push(new Date(game.time).toLocaleDateString('ko-KR'));
+    metaEl.textContent = bits.join(' · ');
+    open.append(nameEl, metaEl);
     open.addEventListener('click', () => {
       closeSheet();
       void (async () => {
         try {
-          const name = await openBytes(new Uint8Array(game.data), game.fileName);
-          hintEl.textContent = '방금 연 게임: ' + name;
-          await addRecent({ name, fileName: game.fileName, data: game.data });
+          const meta = await openBytes(new Uint8Array(game.data), game.fileName);
+          hintEl.textContent = '방금 연 게임: ' + meta.name;
+          await addRecent({
+            ...meta,
+            fileName: game.fileName,
+            data: game.data,
+            thumbnail: game.thumbnail,
+          });
         } catch (error) {
           hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
         }
@@ -627,7 +769,11 @@ async function showRecent(): Promise<void> {
   clear.className = 'mini-btn';
   clear.textContent = '목록 모두 지우기';
   clear.addEventListener('click', () => {
-    void clearRecent().then(() => showRecent());
+    void (async () => {
+      if (!(await askConfirm('최근 목록을 모두 지울까요?', '지우기'))) return;
+      await clearRecent();
+      await showRecent();
+    })();
   });
   body.append(clear);
 }
@@ -650,10 +796,43 @@ interface SavedDisplay extends Omit<Ssd1306State, 'vram' | 'planes'> {
 interface SavedState {
   v: number;
   game: string;
+  time?: number;
   cpu: SavedCpu;
   display: SavedDisplay;
   eeprom: string;
   fxSave: string | null;
+}
+
+type Slot = 'auto' | '1' | '2' | '3';
+
+const SLOTS: Slot[] = ['auto', '1', '2', '3'];
+const SLOT_NAMES: Record<Slot, string> = {
+  auto: '자동 저장',
+  '1': '1번 저장',
+  '2': '2번 저장',
+  '3': '3번 저장',
+};
+
+function stateKey(game: string, slot: Slot): string {
+  return `${STATE_PREFIX}${game}:${slot}`;
+}
+
+/** Reads a slot, including the single slot that older versions wrote. */
+function stateText(game: string, slot: Slot): string | null {
+  const text = localStorage.getItem(stateKey(game, slot));
+  if (text) return text;
+  if (slot === '1') return localStorage.getItem(STATE_PREFIX + game);
+  return null;
+}
+
+function stateTime(game: string, slot: Slot): number | null {
+  const text = stateText(game, slot);
+  if (!text) return null;
+  try {
+    return (JSON.parse(text) as SavedState).time ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -669,53 +848,86 @@ function fromBase64(text: string): Uint8Array {
   return data;
 }
 
-function saveSnapshot(): void {
+function saveSnapshot(slot: Slot, silent = false): void {
   try {
     const cpu = boy.cpu.saveState();
     const display = boy.display.saveState();
     const state: SavedState = {
       v: 1,
       game: currentGame,
+      time: Date.now(),
       cpu: { ...cpu, mem: toBase64(cpu.mem) },
       display: { ...display, vram: toBase64(display.vram), planes: display.planes.map(toBase64) },
       eeprom: toBase64(boy.eeprom),
       fxSave: hasFxData ? toBase64(boy.fxSave) : null,
     };
-    localStorage.setItem(STATE_PREFIX + currentGame, JSON.stringify(state));
-    hintEl.textContent = '상태를 저장했습니다: ' + currentGame;
+    localStorage.setItem(stateKey(currentGame, slot), JSON.stringify(state));
+    if (!silent) hintEl.textContent = `${SLOT_NAMES[slot]}에 저장했습니다: ${currentGame}`;
   } catch {
-    hintEl.textContent = '상태를 저장하지 못했습니다.';
+    if (!silent) hintEl.textContent = '상태를 저장하지 못했습니다.';
   }
 }
 
-function loadSnapshot(): void {
+function applySnapshot(state: SavedState): boolean {
+  if (state.game !== currentGame) return false;
+  boy.cpu.loadState({ ...state.cpu, mem: fromBase64(state.cpu.mem) });
+  boy.display.loadState({
+    ...state.display,
+    vram: fromBase64(state.display.vram),
+    planes: state.display.planes.map(fromBase64),
+  });
+  boy.setEeprom(fromBase64(state.eeprom));
+  if (hasFxData && state.fxSave) boy.fx.setSave(fromBase64(state.fxSave));
+  buzzer.stop();
+  accumulator = 0;
+  lastTime = performance.now();
+  boy.display.dirty = true;
+  draw();
+  return true;
+}
+
+function loadSnapshot(slot: Slot, silent = false): void {
+  const text = stateText(currentGame, slot);
+  if (!text) {
+    if (!silent) hintEl.textContent = '저장한 상태가 없습니다: ' + currentGame;
+    return;
+  }
   try {
-    const text = localStorage.getItem(STATE_PREFIX + currentGame);
-    if (!text) {
-      hintEl.textContent = '저장한 상태가 없습니다: ' + currentGame;
-      return;
-    }
     const state = JSON.parse(text) as SavedState;
-    if (state.game !== currentGame) {
-      hintEl.textContent = '다른 게임의 상태입니다.';
+    if (!applySnapshot(state)) {
+      if (!silent) hintEl.textContent = '다른 게임의 상태입니다.';
       return;
     }
-    boy.cpu.loadState({ ...state.cpu, mem: fromBase64(state.cpu.mem) });
-    boy.display.loadState({
-      ...state.display,
-      vram: fromBase64(state.display.vram),
-      planes: state.display.planes.map(fromBase64),
-    });
-    boy.setEeprom(fromBase64(state.eeprom));
-    if (hasFxData && state.fxSave) boy.fx.setSave(fromBase64(state.fxSave));
-    buzzer.stop();
-    accumulator = 0;
-    lastTime = performance.now();
-    boy.display.dirty = true;
-    draw();
-    hintEl.textContent = '상태를 불러왔습니다: ' + currentGame;
+    if (!silent) hintEl.textContent = `${SLOT_NAMES[slot]}을 불러왔습니다: ${currentGame}`;
   } catch {
-    hintEl.textContent = '상태를 불러오지 못했습니다.';
+    if (!silent) hintEl.textContent = '상태를 불러오지 못했습니다.';
+  }
+}
+
+function showSlots(mode: 'save' | 'load'): void {
+  const body = openSheet(mode === 'save' ? '상태 저장' : '상태 불러오기');
+  const note = document.createElement('p');
+  note.className = 'sheet-note';
+  note.textContent = mode === 'save' ? '저장할 칸을 고르세요. 같은 칸은 덮어씁니다.' : '불러올 칸을 고르세요.';
+  body.append(note);
+  for (const slot of SLOTS) {
+    const time = stateTime(currentGame, slot);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'slot-row';
+    row.disabled = mode === 'load' && time === null;
+    const label = document.createElement('span');
+    label.textContent = SLOT_NAMES[slot];
+    const when = document.createElement('span');
+    when.className = 'slot-time';
+    when.textContent = time ? new Date(time).toLocaleString('ko-KR') : '비어 있음';
+    row.append(label, when);
+    row.addEventListener('click', () => {
+      if (mode === 'save') saveSnapshot(slot);
+      else loadSnapshot(slot);
+      closeSheet();
+    });
+    body.append(row);
   }
 }
 
@@ -723,7 +935,8 @@ function loadSnapshot(): void {
 /* Save data and screenshot                                           */
 /* ------------------------------------------------------------------ */
 
-function clearGameSave(): void {
+async function clearGameSave(): Promise<void> {
+  if (!(await askConfirm('이 게임의 세이브를 지울까요? 되돌릴 수 없습니다.', '지우기'))) return;
   try {
     localStorage.removeItem(eepromKey(currentGame));
     localStorage.removeItem(fxSaveKey(currentGame));
@@ -734,6 +947,117 @@ function clearGameSave(): void {
   if (hasFxData) boy.fx.setSave(new Uint8Array(0));
   hintEl.textContent = '세이브를 지웠습니다: ' + currentGame;
 }
+
+/* ------------------------------------------------------------------ */
+/* Save data backup                                                   */
+/* ------------------------------------------------------------------ */
+
+const SAVE_PREFIXES = [EEPROM_PREFIX, FX_SAVE_PREFIX];
+
+function collectSaves(): Record<string, string> {
+  const saves: Record<string, string> = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !SAVE_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+    saves[key] = localStorage.getItem(key) ?? '';
+  }
+  return saves;
+}
+
+function exportSaves(): void {
+  const data = JSON.stringify({ v: 1, saves: collectSaves() });
+  try {
+    const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'arduboy-saves.json';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch {
+    /* the text below is the fallback */
+  }
+
+  const body = openSheet('세이브 백업');
+  const note = document.createElement('p');
+  note.className = 'sheet-note';
+  note.textContent = '아래 글을 복사해 두면 나중에 복원할 수 있습니다.';
+  const area = document.createElement('textarea');
+  area.className = 'backup-text';
+  area.readOnly = true;
+  area.value = data;
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'mini-btn';
+  copy.textContent = '복사';
+  copy.addEventListener('click', () => {
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(data);
+        copy.textContent = '복사됨';
+      } catch {
+        area.select();
+        copy.textContent = '직접 복사해 주세요';
+      }
+    })();
+  });
+  body.append(note, area, copy);
+}
+
+async function importSaves(file: File): Promise<void> {
+  let saves: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(await file.text()) as { saves?: Record<string, unknown> };
+    saves = parsed.saves ?? {};
+  } catch {
+    hintEl.textContent = '백업 파일을 읽지 못했습니다.';
+    return;
+  }
+  const entries = Object.entries(saves).filter(
+    ([key, value]) => typeof value === 'string' && SAVE_PREFIXES.some((prefix) => key.startsWith(prefix)),
+  );
+  if (entries.length === 0) {
+    hintEl.textContent = '복원할 세이브가 없습니다.';
+    return;
+  }
+  if (!(await askConfirm(`${entries.length}개 세이브를 덮어쓸까요?`, '복원'))) return;
+  try {
+    for (const [key, value] of entries) localStorage.setItem(key, value as string);
+  } catch {
+    hintEl.textContent = '저장 공간이 부족합니다.';
+    return;
+  }
+  loadEeprom(currentGame);
+  if (hasFxData) {
+    const saved = loadFxSave(currentGame);
+    if (saved) boy.fx.setSave(saved);
+  }
+  hintEl.textContent = '세이브를 복원했습니다.';
+}
+
+/* ------------------------------------------------------------------ */
+/* Fullscreen                                                         */
+/* ------------------------------------------------------------------ */
+
+const fullscreenButton = document.getElementById('fullscreen') as HTMLButtonElement;
+
+function applyFullscreen(): void {
+  fullscreenButton.textContent = document.fullscreenElement ? '전체 화면 끔' : '전체 화면';
+}
+
+async function toggleFullscreen(): Promise<void> {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    hintEl.textContent = '이 브라우저에서는 전체 화면을 쓸 수 없습니다.';
+  }
+}
+
+if (!document.documentElement.requestFullscreen) fullscreenButton.hidden = true;
+fullscreenButton.addEventListener('click', () => void toggleFullscreen());
+document.addEventListener('fullscreenchange', applyFullscreen);
 
 function captureScreen(): void {
   const out = document.createElement('canvas');
@@ -767,16 +1091,24 @@ function captureScreen(): void {
 }
 
 document.getElementById('recent')!.addEventListener('click', () => void showRecent());
-document.getElementById('save-state')!.addEventListener('click', saveSnapshot);
-document.getElementById('load-state')!.addEventListener('click', loadSnapshot);
+document.getElementById('save-state')!.addEventListener('click', () => showSlots('save'));
+document.getElementById('load-state')!.addEventListener('click', () => showSlots('load'));
 document.getElementById('shot')!.addEventListener('click', captureScreen);
-document.getElementById('clear-save')!.addEventListener('click', clearGameSave);
+document.getElementById('clear-save')!.addEventListener('click', () => void clearGameSave());
+document.getElementById('export-saves')!.addEventListener('click', exportSaves);
+document.getElementById('import-saves')!.addEventListener('click', () => importInput.click());
 
 document.getElementById('load')!.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   if (file) void openFile(file);
   fileInput.value = '';
+});
+
+importInput.addEventListener('change', () => {
+  const file = importInput.files?.[0];
+  if (file) void importSaves(file);
+  importInput.value = '';
 });
 
 document.getElementById('reset')!.addEventListener('click', () => {
@@ -786,13 +1118,49 @@ document.getElementById('reset')!.addEventListener('click', () => {
   draw();
 });
 
-pauseButton.addEventListener('click', () => {
-  running = !running;
-  if (!running) buzzer.stop();
-  pauseButton.textContent = running ? '일시정지' : '계속';
-  pauseButton.setAttribute('aria-pressed', String(!running));
+function setRunning(next: boolean): void {
+  running = next;
+  if (!next) buzzer.stop();
+  pauseButton.textContent = next ? '일시정지' : '계속';
+  pauseButton.setAttribute('aria-pressed', String(!next));
   lastTime = performance.now();
   accumulator = 0;
+}
+
+function showPauseMenu(): void {
+  const body = openSheet('일시정지');
+  const actions: [string, () => void][] = [
+    ['계속하기', () => {
+      setRunning(true);
+      closeSheet();
+    }],
+    ['상태 저장', () => showSlots('save')],
+    ['상태 불러오기', () => showSlots('load')],
+    ['화면 캡처', () => captureScreen()],
+    ['처음부터 다시', () => {
+      boy.powerOn();
+      buzzer.stop();
+      draw();
+      closeSheet();
+    }],
+  ];
+  for (const [label, action] of actions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'slot-row';
+    button.textContent = label;
+    button.addEventListener('click', action);
+    body.append(button);
+  }
+}
+
+pauseButton.addEventListener('click', () => {
+  if (running) {
+    setRunning(false);
+    showPauseMenu();
+  } else {
+    setRunning(true);
+  }
 });
 
 /* drag and drop */
@@ -855,11 +1223,16 @@ function tick(now: number): void {
 document.addEventListener('visibilitychange', () => {
   lastTime = performance.now();
   accumulator = 0;
-  if (document.hidden) buzzer.stop();
+  if (document.hidden) {
+    saveAutoState();
+    buzzer.stop();
+  }
 });
 
+window.addEventListener('pagehide', saveAutoState);
+
 applyTheme(theme, false);
-startGame(demoHex, 'demo');
+void boot();
 requestAnimationFrame(tick);
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

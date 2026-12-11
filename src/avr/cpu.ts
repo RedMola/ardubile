@@ -34,6 +34,9 @@ const I = 0x80;
 
 const NO_STORE = -1;
 
+/** Timer4 prescaler for CS43..CS40. */
+const TIMER4_PRESCALE = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
+
 /** CPU state for a save state. */
 export interface AvrState {
   mem: Uint8Array;
@@ -61,6 +64,7 @@ export class Avr {
   private t0phase = 0;
   private t1phase = 0;
   private t3phase = 0;
+  private t4phase = 0;
 
   board: AvrBoard;
 
@@ -80,6 +84,7 @@ export class Avr {
     this.t0phase = 0;
     this.t1phase = 0;
     this.t3phase = 0;
+    this.t4phase = 0;
     this.mem[REG.SPL] = this.sp & 0xff;
     this.mem[REG.SPH] = this.sp >> 8;
   }
@@ -112,6 +117,7 @@ export class Avr {
     this.t0phase = 0;
     this.t1phase = 0;
     this.t3phase = 0;
+    this.t4phase = 0;
   }
 
   /* ------------------------------------------------------------------ */
@@ -195,6 +201,9 @@ export class Avr {
         return;
       case 0x38: // TIFR3, write one to clear
         this.mem[0x38] &= ~value & 0xff;
+        return;
+      case 0x39: // TIFR4, write one to clear
+        this.mem[0x39] &= ~value & 0xff;
         return;
       case 0x3f: {
         // EECR
@@ -958,6 +967,17 @@ export class Avr {
       }
     }
 
+    const cs4 = this.mem[0xc1] & 0x0f; // TCCR4B
+    if (cs4 !== 0) {
+      const prescale4 = TIMER4_PRESCALE[cs4];
+      this.t4phase += cycles;
+      const ticks = (this.t4phase / prescale4) | 0;
+      if (ticks > 0) {
+        this.t4phase -= ticks * prescale4;
+        this.tickTimer4(ticks);
+      }
+    }
+
     const cs3 = this.mem[0x91] & 0x07; // TCCR3B
     if (cs3 !== 0) {
       const prescale3 = cs3 === 1 ? 1 : cs3 === 2 ? 8 : cs3 === 3 ? 64 : cs3 === 4 ? 256 : cs3 === 5 ? 1024 : 0;
@@ -969,6 +989,24 @@ export class Avr {
           this.tickTimer3(ticks);
         }
       }
+    }
+  }
+
+  /**
+   * Timer4, the 10 bit timer. Arduino's micros() uses it with a 64 prescaler
+   * and a top of OCR4C, so games that time themselves need the overflow.
+   */
+  private tickTimer4(ticks: number): void {
+    const mem = this.mem;
+    const top = mem[0xd1] || 0xff; // OCR4C
+    const phase = (mem[0xc3] & 0x01) !== 0; // WGM40: phase and frequency correct
+    const period = phase ? Math.max(2, top * 2) : top + 1;
+    const total = mem[0xbe] + ticks;
+    const wraps = (total / period) | 0;
+    mem[0xbe] = total % period;
+    if (wraps > 0) {
+      mem[0x39] |= 0x01; // TOV4
+      if (mem[0x72] & 0x01) this.raise(VEC.TIMER4_OVF);
     }
   }
 

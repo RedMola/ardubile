@@ -4,6 +4,18 @@ export interface RecentGame {
   fileName: string;
   data: ArrayBuffer;
   time: number;
+  author?: string;
+  version?: string;
+  thumbnail?: string;
+}
+
+export interface RecentEntry {
+  name: string;
+  fileName: string;
+  data: ArrayBuffer;
+  author?: string;
+  version?: string;
+  thumbnail?: string;
 }
 
 const DB_NAME = 'arduboy-recent';
@@ -39,7 +51,7 @@ export async function listRecent(): Promise<RecentGame[]> {
   return all.sort((a, b) => b.time - a.time);
 }
 
-export async function addRecent(entry: { name: string; fileName: string; data: ArrayBuffer }): Promise<void> {
+export async function addRecent(entry: RecentEntry): Promise<void> {
   const record: RecentGame = { ...entry, time: Date.now() };
   await withStore('readwrite', (store) => store.put(record));
   const all = await listRecent();

@@ -86,6 +86,9 @@
         <button id="load-state" class="mini-btn" type="button">상태 불러오기</button>
         <button id="shot" class="mini-btn" type="button">화면 캡처</button>
         <button id="clear-save" class="mini-btn" type="button">세이브 지우기</button>
+        <button id="export-saves" class="mini-btn" type="button">백업</button>
+        <button id="import-saves" class="mini-btn" type="button">복원</button>
+        <button id="fullscreen" class="mini-btn" type="button">전체 화면</button>
       </div>
 
       <p class="hint" id="hint">
@@ -106,6 +109,7 @@
     <div class="drop" id="drop" hidden><span>여기에 게임 파일을 놓으세요</span></div>
 
     <input id="file" type="file" accept=".hex,.arduboy,.zip" hidden />
+    <input id="import-file" type="file" accept=".json,application/json" hidden />
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
