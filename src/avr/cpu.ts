@@ -299,14 +299,16 @@ export class Avr {
           // MULSU / FMUL / FMULS / FMULSU
           const dd = 16 + ((op >> 4) & 0x07);
           const rr = 16 + (op & 0x07);
-          // MULSU and FMULSU take a signed first operand, FMULS both
-          const aSigned = (op & 0x80) !== 0 || (op & 0x08) === 0;
-          const bSigned = (op & 0x80) !== 0;
+          const fractional = (op & 0x88) !== 0;
+          // MULSU, FMULS and FMULSU take a signed first operand;
+          // only FMULS takes a signed second operand.
+          const aSigned = (op & 0x08) === 0 || (op & 0x80) !== 0;
+          const bSigned = (op & 0x08) === 0 && (op & 0x80) !== 0;
           const a = aSigned ? (mem[dd] << 24) >> 24 : mem[dd];
           const b = bSigned ? (mem[rr] << 24) >> 24 : mem[rr];
-          let res = a * b;
-          if (op & 0x08) res <<= 1; // FMUL family is fractional
-          this.writeMulResult(res);
+          const product = a * b;
+          // The carry flag comes from the product before the fractional shift
+          this.writeMulResult(fractional ? product << 1 : product, fractional ? product : undefined);
           return 2;
         }
         if ((op & 0xfc00) === 0x0400) return this.opSub(mem[d], mem[r], true, NO_STORE); // CPC
@@ -868,12 +870,12 @@ export class Avr {
     this.sreg = f;
   }
 
-  private writeMulResult(res: number): void {
+  private writeMulResult(res: number, carryFrom = res): void {
     this.mem[0] = res & 0xff;
     this.mem[1] = (res >> 8) & 0xff;
     let f = this.sreg & ~(Z | C);
     if ((res & 0xffff) === 0) f |= Z;
-    if (res & 0x8000) f |= C;
+    if (carryFrom & 0x8000) f |= C;
     this.sreg = f;
   }
 
