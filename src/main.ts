@@ -6,6 +6,7 @@ import { isZip, readZip } from './avr/zip';
 
 const FRAME_MS = 1000 / 60;
 const EEPROM_PREFIX = 'arduboy-eeprom:';
+const FX_SAVE_PREFIX = 'arduboy-fx-save:';
 
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d', { alpha: false })!;
@@ -43,6 +44,8 @@ const stickKnob = document.getElementById('stick-knob') as HTMLElement;
 
 let running = true;
 let eepromSaveTimer = 0;
+let fxSaveTimer = 0;
+let hasFxData = false;
 let currentGame = 'demo';
 let accumulator = 0;
 let lastTime = performance.now();
@@ -271,11 +274,51 @@ boy.onEepromChange = () => {
   eepromSaveTimer = window.setTimeout(saveEeprom, 400);
 };
 
-function startGame(hexText: string, name: string): void {
+function fxSaveKey(name: string): string {
+  return FX_SAVE_PREFIX + name;
+}
+
+function loadFxSave(name: string): Uint8Array | null {
+  try {
+    const stored = localStorage.getItem(fxSaveKey(name));
+    if (!stored) return null;
+    const raw = atob(stored);
+    const data = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function saveFxSave(): void {
+  if (!hasFxData) return;
+  try {
+    const data = boy.fxSave;
+    let text = '';
+    for (let i = 0; i < data.length; i++) text += String.fromCharCode(data[i]);
+    localStorage.setItem(fxSaveKey(currentGame), btoa(text));
+  } catch {
+    /* storage may be full or blocked */
+  }
+}
+
+boy.onFlashSaveChange = () => {
+  if (!hasFxData) return;
+  window.clearTimeout(fxSaveTimer);
+  fxSaveTimer = window.setTimeout(saveFxSave, 500);
+};
+
+function startGame(hexText: string, name: string, fxData?: Uint8Array, fxSave?: Uint8Array): void {
   const flash = parseIntelHex(hexText);
+  if (hasFxData) saveFxSave();
+  window.clearTimeout(fxSaveTimer);
   currentGame = name;
+  hasFxData = fxData !== undefined;
   boy.loadProgram(flash);
   loadEeprom(name);
+  if (fxData) boy.loadFxData(fxData, loadFxSave(name) ?? fxSave);
+  else boy.unloadFxData();
   gameNameEl.textContent = name;
   accumulator = 0;
   lastTime = performance.now();
@@ -297,18 +340,32 @@ async function openFile(file: File): Promise<void> {
     if (isZip(buffer)) {
       const entries = await readZip(buffer);
       const info = entries.find((entry) => entry.name.toLowerCase().endsWith('info.json'));
+      const entryFor = (path: string): Uint8Array | undefined => {
+        const want = path.toLowerCase();
+        return entries.find((entry) => entry.name.toLowerCase() === want || entry.name.toLowerCase().endsWith('/' + want))?.data;
+      };
+      let fxData: Uint8Array | undefined;
+      let fxSave: Uint8Array | undefined;
       if (info) {
         try {
           const json = JSON.parse(new TextDecoder().decode(info.data));
           if (typeof json.title === 'string' && json.title.trim()) name = json.title.trim();
           else if (typeof json.name === 'string' && json.name.trim()) name = json.name.trim();
+          if (Array.isArray(json.binaries)) {
+            for (const binary of json.binaries) {
+              if (!fxData && typeof binary.flashdata === 'string') fxData = entryFor(binary.flashdata);
+              if (!fxSave && typeof binary.flashsave === 'string') fxSave = entryFor(binary.flashsave);
+            }
+          }
         } catch {
           /* keep the file name */
         }
       }
+      if (!fxData) fxData = entryFor('fxdata-data.bin');
+      if (!fxSave) fxSave = entryFor('fxdata-save.bin');
       const hex = entries.find((entry) => entry.name.toLowerCase().endsWith('.hex'));
       if (!hex) throw new Error('.arduboy 파일 안에 .hex 가 없습니다');
-      startGame(new TextDecoder().decode(hex.data), name);
+      startGame(new TextDecoder().decode(hex.data), name, fxData, fxSave);
     } else {
       startGame(new TextDecoder().decode(buffer), name);
     }

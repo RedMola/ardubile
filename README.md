@@ -9,6 +9,7 @@
 - SSD1306 128x64 OLED (SPI, 페이지/수평 주소 모드, 반전, 상하/좌우 반전)
 - 6개 버튼 (방향키, A, B) — 터치와 키보드
 - 1KB EEPROM — 게임별로 브라우저에 저장 (최고 점수 등)
+- Arduboy FX 플래시 메모리 — FX 게임의 데이터와 세이브 지원 (16MB)
 - `.hex` 와 `.arduboy`(zip) 파일 열기, 끌어다 놓기
 - 한국어 UI, 60fps
 
@@ -64,6 +65,7 @@ ARDUBOY2=~/Arduboy2 ARDUINO_CORE=~/ArduinoCore-avr tools/build-demo.sh
 | `src/avr/cpu.ts` | AVR CPU, 타이머, 인터럽트, EEPROM/SPI 레지스터 |
 | `src/avr/registers.ts` | ATmega32u4 레지스터 주소 (avr-libc 에서 생성) |
 | `src/avr/display.ts` | SSD1306 OLED |
+| `src/avr/flash.ts` | FX 카트리지 SPI 플래시 (W25Q128) |
 | `src/avr/machine.ts` | 아두보이 보드 연결 (핀, 버튼, SPI) |
 | `src/avr/hex.ts`, `src/avr/zip.ts` | Intel HEX, `.arduboy` 읽기 |
 | `src/main.ts`, `src/style.css` | 화면, 터치 버튼, 파일 열기, PWA |

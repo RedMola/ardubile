@@ -9,8 +9,8 @@ export interface AvrBoard {
   externalInput(port: number): number;
   /** Called after a write to PORTx. */
   portWritten(port: number, value: number, ddr: number): void;
-  /** Called for every byte clocked out of the SPI data register. */
-  spiTransfer(byte: number): void;
+  /** Called for every byte clocked out of the SPI data register. Returns the byte clocked in. */
+  spiTransfer(byte: number): number;
   eepromRead(address: number): number;
   eepromWrite(address: number, value: number): void;
 }
@@ -165,8 +165,7 @@ export class Avr {
         return;
       }
       case 0x4e: // SPDR: shift a byte out immediately
-        this.mem[0x4e] = value;
-        this.board.spiTransfer(value);
+        this.mem[0x4e] = this.board.spiTransfer(value) & 0xff;
         this.mem[0x4d] |= 0x80;
         return;
       case 0x5d:

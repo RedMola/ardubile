@@ -1,5 +1,6 @@
 import { Avr, AvrBoard } from './cpu';
 import { Ssd1306 } from './display';
+import { SpiFlash } from './flash';
 
 export const BTN = {
   UP: 1,
@@ -16,6 +17,7 @@ const CYCLES_PER_FRAME = 16000000 / 60;
 export class Arduboy implements AvrBoard {
   readonly cpu: Avr;
   readonly display = new Ssd1306();
+  readonly fx = new SpiFlash();
   readonly eeprom = new Uint8Array(1024);
 
   private buttons = 0;
@@ -24,9 +26,12 @@ export class Arduboy implements AvrBoard {
 
   /** Called after the game writes to EEPROM. */
   onEepromChange?: (eeprom: Uint8Array) => void;
+  /** Called after the game writes to the FX save area. */
+  onFlashSaveChange?: () => void;
 
   constructor() {
     this.cpu = new Avr(this);
+    this.fx.onSaveChange = () => this.onFlashSaveChange?.();
   }
 
   loadProgram(flash: Uint8Array): void {
@@ -39,6 +44,7 @@ export class Arduboy implements AvrBoard {
     this.display.reset();
     this.chipSelect = false;
     this.dataMode = false;
+    this.fx.select(false);
   }
 
   setButtons(mask: number): void {
@@ -48,6 +54,32 @@ export class Arduboy implements AvrBoard {
   setEeprom(data: Uint8Array): void {
     this.eeprom.fill(0xff);
     this.eeprom.set(data.subarray(0, 1024));
+  }
+
+  /**
+   * Put FX data and save data into the cartridge flash.
+   * The game uses the pages patched into its interrupt vectors when they
+   * are present; otherwise the data sits below the standard save page.
+   */
+  loadFxData(data: Uint8Array, save?: Uint8Array): void {
+    const flash = this.cpu.flash;
+    const dataKey = flash[0x14] | (flash[0x15] << 8);
+    const saveKey = flash[0x18] | (flash[0x19] << 8);
+    // The save area sits at the top of the flash in whole 4 KiB sectors.
+    // Packages made without patched vectors place the data just below it.
+    const saveBytes = Math.max(4096, Math.ceil((save?.length ?? 1) / 4096) * 4096);
+    const savePage = saveKey === 0x9518 ? (flash[0x1a] << 8) | flash[0x1b] : 0x10000 - saveBytes / 256;
+    const dataPage = dataKey === 0x9518 ? (flash[0x16] << 8) | flash[0x17] : savePage - Math.ceil(data.length / 256);
+    this.fx.loadData(dataPage, data, savePage, saveBytes, save);
+  }
+
+  /** Let go of the 16 MiB flash image when no FX data is loaded. */
+  unloadFxData(): void {
+    this.fx.release();
+  }
+
+  get fxSave(): Uint8Array {
+    return this.fx.getSave();
   }
 
   /** Run one video frame worth of cycles. */
@@ -90,9 +122,11 @@ export class Arduboy implements AvrBoard {
   }
 
   portWritten(port: number, value: number, _ddr: number): void {
-    if (port !== 3) return; // the OLED lives on PORTD
+    if (port !== 3) return; // the OLED and the FX flash live on PORTD
+    this.fx.select((value & 0x02) === 0); // flash chip select is PD1
     const resetHigh = (value & 0x80) !== 0;
     if (!resetHigh) {
+      this.chipSelect = false;
       this.display.reset();
       return;
     }
@@ -100,10 +134,12 @@ export class Arduboy implements AvrBoard {
     this.dataMode = (value & 0x10) !== 0;
   }
 
-  spiTransfer(byte: number): void {
-    if (!this.chipSelect) return;
-    if (this.dataMode) this.display.data(byte);
-    else this.display.command(byte);
+  spiTransfer(byte: number): number {
+    if (this.chipSelect) {
+      if (this.dataMode) this.display.data(byte);
+      else this.display.command(byte);
+    }
+    return this.fx.transfer(byte);
   }
 
   eepromRead(address: number): number {
