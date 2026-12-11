@@ -8,6 +8,32 @@ function majority(a: number, b: number, c: number): number {
   return (a & b) | (a & c) | (b & c);
 }
 
+/** Everything needed to restore the screen for a save state. */
+export interface Ssd1306State {
+  vram: Uint8Array;
+  planes: Uint8Array[];
+  planeIndex: number;
+  grayPlanes: number;
+  a8Count: number;
+  column: number;
+  page: number;
+  columnStart: number;
+  columnEnd: number;
+  pageStart: number;
+  pageEnd: number;
+  addressMode: number;
+  startLine: number;
+  segmentRemap: boolean;
+  comRemap: boolean;
+  pendingCommand: number;
+  commandArgsLeft: number;
+  commandArgsSeen: number;
+  displayOn: boolean;
+  inverted: boolean;
+  allPixelsOn: boolean;
+  contrast: number;
+}
+
 export class Ssd1306 {
   readonly width = 128;
   readonly height = 64;
@@ -251,6 +277,59 @@ export class Ssd1306 {
         if (this.page > this.pageEnd) this.page = this.pageStart;
       }
     }
+  }
+
+  saveState(): Ssd1306State {
+    return {
+      vram: this.vram.slice(),
+      planes: this.planes.map((plane) => plane.slice()),
+      planeIndex: this.planeIndex,
+      grayPlanes: this.grayPlanes,
+      a8Count: this.a8Count,
+      column: this.column,
+      page: this.page,
+      columnStart: this.columnStart,
+      columnEnd: this.columnEnd,
+      pageStart: this.pageStart,
+      pageEnd: this.pageEnd,
+      addressMode: this.addressMode,
+      startLine: this.startLine,
+      segmentRemap: this.segmentRemap,
+      comRemap: this.comRemap,
+      pendingCommand: this.pendingCommand,
+      commandArgsLeft: this.commandArgsLeft,
+      commandArgsSeen: this.commandArgsSeen,
+      displayOn: this.displayOn,
+      inverted: this.inverted,
+      allPixelsOn: this.allPixelsOn,
+      contrast: this.contrast,
+    };
+  }
+
+  loadState(state: Ssd1306State): void {
+    this.vram.set(state.vram);
+    state.planes.forEach((plane, i) => this.planes[i]?.set(plane));
+    this.planeIndex = state.planeIndex;
+    this.grayPlanes = state.grayPlanes;
+    this.a8Count = state.a8Count;
+    this.column = state.column;
+    this.page = state.page;
+    this.columnStart = state.columnStart;
+    this.columnEnd = state.columnEnd;
+    this.pageStart = state.pageStart;
+    this.pageEnd = state.pageEnd;
+    this.addressMode = state.addressMode;
+    this.startLine = state.startLine;
+    this.segmentRemap = state.segmentRemap;
+    this.comRemap = state.comRemap;
+    this.pendingCommand = state.pendingCommand;
+    this.commandArgsLeft = state.commandArgsLeft;
+    this.commandArgsSeen = state.commandArgsSeen;
+    this.displayOn = state.displayOn;
+    this.inverted = state.inverted;
+    this.allPixelsOn = state.allPixelsOn;
+    this.contrast = state.contrast;
+    this.dirty = true;
   }
 
   /** Convert display RAM into visible pixels for the canvas. */

@@ -90,6 +90,14 @@ export class SpiFlash {
     return this.data.slice(this.saveStart, this.saveStart + this.saveLength);
   }
 
+  /** Overwrite the save area, for example to restore a saved state. */
+  setSave(save: Uint8Array): void {
+    if (!this.data || this.saveLength === 0) return;
+    this.data.fill(0xff, this.saveStart, this.saveStart + this.saveLength);
+    this.data.set(save.subarray(0, this.saveLength), this.saveStart);
+    this.saveDirty = false;
+  }
+
   /** Clock one byte in and return the byte clocked out. */
   transfer(byte: number): number {
     if (!this.selected) return 0xff;

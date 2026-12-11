@@ -1,9 +1,12 @@
 import './style.css';
 import demoHex from './game/demo.hex?raw';
 import { Arduboy, BTN, CYCLES_PER_FRAME } from './avr/machine';
+import type { AvrState } from './avr/cpu';
+import type { Ssd1306State } from './avr/display';
 import { Buzzer } from './audio';
 import { parseIntelHex } from './avr/hex';
 import { isZip, readZip } from './avr/zip';
+import { addRecent, clearRecent, listRecent, removeRecent, type RecentGame } from './history';
 
 const FRAME_MS = 1000 / 60;
 const EEPROM_PREFIX = 'arduboy-eeprom:';
@@ -41,6 +44,9 @@ const modeButton = document.getElementById('mode') as HTMLButtonElement;
 const soundButton = document.getElementById('sound') as HTMLButtonElement;
 const volumeInput = document.getElementById('volume') as HTMLInputElement;
 const speedSelect = document.getElementById('speed') as HTMLSelectElement;
+const sheetEl = document.getElementById('sheet') as HTMLElement;
+const sheetTitle = document.getElementById('sheet-title') as HTMLElement;
+const sheetBody = document.getElementById('sheet-body') as HTMLElement;
 const dpadEl = document.querySelector('.dpad') as HTMLElement;
 const joystickEl = document.getElementById('joystick') as HTMLElement;
 const stickBase = document.getElementById('stick-base') as HTMLElement;
@@ -118,22 +124,53 @@ function draw(): void {
 /* Buttons                                                            */
 /* ------------------------------------------------------------------ */
 
+function held(name: string): boolean {
+  return buttons.has(name) || padButtons.has(name);
+}
+
 function buttonMask(): number {
   let mask = 0;
-  if (buttons.has('up')) mask |= BTN.UP;
-  if (buttons.has('right')) mask |= BTN.RIGHT;
-  if (buttons.has('down')) mask |= BTN.DOWN;
-  if (buttons.has('left')) mask |= BTN.LEFT;
-  if (buttons.has('a')) mask |= BTN.A;
-  if (buttons.has('b')) mask |= BTN.B;
+  if (held('up')) mask |= BTN.UP;
+  if (held('right')) mask |= BTN.RIGHT;
+  if (held('down')) mask |= BTN.DOWN;
+  if (held('left')) mask |= BTN.LEFT;
+  if (held('a')) mask |= BTN.A;
+  if (held('b')) mask |= BTN.B;
   return mask;
 }
 
 function applyButtons(): void {
   boy.setButtons(buttonMask());
   document.querySelectorAll<HTMLElement>('[data-btn]').forEach((el) => {
-    el.classList.toggle('on', buttons.has(el.dataset.btn!));
+    el.classList.toggle('on', held(el.dataset.btn!));
   });
+}
+
+/* gamepad -------------------------------------------------------------- */
+
+const padButtons = new Set<string>();
+let padSignature = '';
+
+function pollGamepads(): void {
+  if (!navigator.getGamepads) return;
+  const next = new Set<string>();
+  for (const pad of navigator.getGamepads()) {
+    if (!pad || !pad.connected) continue;
+    const ax = pad.axes[0] ?? 0;
+    const ay = pad.axes[1] ?? 0;
+    if (pad.buttons[12]?.pressed || ay < -0.5) next.add('up');
+    if (pad.buttons[13]?.pressed || ay > 0.5) next.add('down');
+    if (pad.buttons[14]?.pressed || ax < -0.5) next.add('left');
+    if (pad.buttons[15]?.pressed || ax > 0.5) next.add('right');
+    if (pad.buttons[0]?.pressed) next.add('a');
+    if (pad.buttons[1]?.pressed) next.add('b');
+  }
+  const signature = [...next].sort().join(',');
+  if (signature === padSignature) return;
+  padSignature = signature;
+  padButtons.clear();
+  for (const name of next) padButtons.add(name);
+  applyButtons();
 }
 
 const KEY_MAP: Record<string, string> = {
@@ -408,14 +445,13 @@ function startGame(hexText: string, name: string, fxData?: Uint8Array, fxSave?: 
   draw();
 }
 
-function fileNameOf(file: File): string {
-  return file.name.replace(/\.(hex|arduboy|zip)$/i, '') || '게임';
+function nameFromFile(fileName: string): string {
+  return fileName.replace(/\.(hex|arduboy|zip)$/i, '') || '게임';
 }
 
-async function openFile(file: File): Promise<void> {
-  try {
-    const buffer = new Uint8Array(await file.arrayBuffer());
-    let name = fileNameOf(file);
+/** Reads one game file and starts it. Returns the game name. */
+async function openBytes(buffer: Uint8Array, fileName: string): Promise<string> {
+  let name = nameFromFile(fileName);
 
     if (isZip(buffer)) {
       const entries = await readZip(buffer);
@@ -447,15 +483,250 @@ async function openFile(file: File): Promise<void> {
       if (!fxSave) fxSave = entryFor('fxdata-save.bin');
       const hex = entries.find((entry) => entry.name.toLowerCase().endsWith('.hex'));
       if (!hex) throw new Error('.arduboy 파일 안에 .hex 가 없습니다');
-      startGame(new TextDecoder().decode(hex.data), name, fxData, fxSave);
-    } else {
-      startGame(new TextDecoder().decode(buffer), name);
+    startGame(new TextDecoder().decode(hex.data), name, fxData, fxSave);
+  } else {
+    startGame(new TextDecoder().decode(buffer), name);
+  }
+  return name;
+}
+
+async function openFile(file: File): Promise<void> {
+  try {
+    const buffer = new Uint8Array(await file.arrayBuffer());
+    const name = await openBytes(buffer, file.name);
+    try {
+      await addRecent({ name, fileName: file.name, data: buffer.slice().buffer });
+    } catch {
+      /* the recent list is optional */
     }
     hintEl.textContent = '방금 연 게임: ' + name;
   } catch (error) {
     hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Sheet                                                              */
+/* ------------------------------------------------------------------ */
+
+function openSheet(title: string): HTMLElement {
+  sheetTitle.textContent = title;
+  sheetBody.replaceChildren();
+  sheetEl.hidden = false;
+  return sheetBody;
+}
+
+function closeSheet(): void {
+  sheetEl.hidden = true;
+}
+
+document.getElementById('sheet-close')!.addEventListener('click', closeSheet);
+sheetEl.addEventListener('click', (event) => {
+  if (event.target === sheetEl) closeSheet();
+});
+
+function sheetNote(text: string): void {
+  const p = document.createElement('p');
+  p.className = 'sheet-empty';
+  p.textContent = text;
+  sheetBody.append(p);
+}
+
+/* ------------------------------------------------------------------ */
+/* Recent games                                                       */
+/* ------------------------------------------------------------------ */
+
+async function showRecent(): Promise<void> {
+  const body = openSheet('최근 게임');
+  let games: RecentGame[] = [];
+  try {
+    games = await listRecent();
+  } catch {
+    sheetNote('목록을 열지 못했습니다.');
+    return;
+  }
+  if (games.length === 0) {
+    sheetNote('아직 연 게임이 없습니다.');
+    return;
+  }
+  for (const game of games) {
+    const row = document.createElement('div');
+    row.className = 'recent-row';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'recent-open';
+    open.textContent = game.name;
+    open.addEventListener('click', () => {
+      closeSheet();
+      void (async () => {
+        try {
+          const name = await openBytes(new Uint8Array(game.data), game.fileName);
+          hintEl.textContent = '방금 연 게임: ' + name;
+          await addRecent({ name, fileName: game.fileName, data: game.data });
+        } catch (error) {
+          hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
+        }
+      })();
+    });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'recent-del';
+    del.textContent = '삭제';
+    del.addEventListener('click', () => {
+      void removeRecent(game.name).then(() => showRecent());
+    });
+    row.append(open, del);
+    body.append(row);
+  }
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'mini-btn';
+  clear.textContent = '목록 모두 지우기';
+  clear.addEventListener('click', () => {
+    void clearRecent().then(() => showRecent());
+  });
+  body.append(clear);
+}
+
+/* ------------------------------------------------------------------ */
+/* Save state                                                         */
+/* ------------------------------------------------------------------ */
+
+const STATE_PREFIX = 'arduboy-state:';
+
+interface SavedCpu extends Omit<AvrState, 'mem'> {
+  mem: string;
+}
+
+interface SavedDisplay extends Omit<Ssd1306State, 'vram' | 'planes'> {
+  vram: string;
+  planes: string[];
+}
+
+interface SavedState {
+  v: number;
+  game: string;
+  cpu: SavedCpu;
+  display: SavedDisplay;
+  eeprom: string;
+  fxSave: string | null;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = '';
+  for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+  return btoa(text);
+}
+
+function fromBase64(text: string): Uint8Array {
+  const raw = atob(text);
+  const data = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+  return data;
+}
+
+function saveSnapshot(): void {
+  try {
+    const cpu = boy.cpu.saveState();
+    const display = boy.display.saveState();
+    const state: SavedState = {
+      v: 1,
+      game: currentGame,
+      cpu: { ...cpu, mem: toBase64(cpu.mem) },
+      display: { ...display, vram: toBase64(display.vram), planes: display.planes.map(toBase64) },
+      eeprom: toBase64(boy.eeprom),
+      fxSave: hasFxData ? toBase64(boy.fxSave) : null,
+    };
+    localStorage.setItem(STATE_PREFIX + currentGame, JSON.stringify(state));
+    hintEl.textContent = '상태를 저장했습니다: ' + currentGame;
+  } catch {
+    hintEl.textContent = '상태를 저장하지 못했습니다.';
+  }
+}
+
+function loadSnapshot(): void {
+  try {
+    const text = localStorage.getItem(STATE_PREFIX + currentGame);
+    if (!text) {
+      hintEl.textContent = '저장한 상태가 없습니다: ' + currentGame;
+      return;
+    }
+    const state = JSON.parse(text) as SavedState;
+    if (state.game !== currentGame) {
+      hintEl.textContent = '다른 게임의 상태입니다.';
+      return;
+    }
+    boy.cpu.loadState({ ...state.cpu, mem: fromBase64(state.cpu.mem) });
+    boy.display.loadState({
+      ...state.display,
+      vram: fromBase64(state.display.vram),
+      planes: state.display.planes.map(fromBase64),
+    });
+    boy.setEeprom(fromBase64(state.eeprom));
+    if (hasFxData && state.fxSave) boy.fx.setSave(fromBase64(state.fxSave));
+    buzzer.stop();
+    accumulator = 0;
+    lastTime = performance.now();
+    boy.display.dirty = true;
+    draw();
+    hintEl.textContent = '상태를 불러왔습니다: ' + currentGame;
+  } catch {
+    hintEl.textContent = '상태를 불러오지 못했습니다.';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Save data and screenshot                                           */
+/* ------------------------------------------------------------------ */
+
+function clearGameSave(): void {
+  try {
+    localStorage.removeItem(eepromKey(currentGame));
+    localStorage.removeItem(fxSaveKey(currentGame));
+  } catch {
+    /* ignore */
+  }
+  boy.setEeprom(new Uint8Array(1024).fill(0xff));
+  if (hasFxData) boy.fx.setSave(new Uint8Array(0));
+  hintEl.textContent = '세이브를 지웠습니다: ' + currentGame;
+}
+
+function captureScreen(): void {
+  const out = document.createElement('canvas');
+  out.width = 512;
+  out.height = 256;
+  const g = out.getContext('2d')!;
+  g.imageSmoothingEnabled = false;
+  g.drawImage(canvas, 0, 0, out.width, out.height);
+  const url = out.toDataURL('image/png');
+  const download = document.createElement('a');
+  download.href = url;
+  download.download = currentGame + '.png';
+  document.body.append(download);
+  download.click();
+  download.remove();
+
+  const body = openSheet('화면 캡처');
+  const img = document.createElement('img');
+  img.className = 'sheet-image';
+  img.src = url;
+  img.alt = currentGame + ' 화면';
+  const link = document.createElement('a');
+  link.className = 'sheet-link';
+  link.href = url;
+  link.download = currentGame + '.png';
+  link.textContent = 'PNG 다운로드';
+  const note = document.createElement('p');
+  note.className = 'sheet-note';
+  note.textContent = '이미지를 길게 눌러 저장해도 됩니다.';
+  body.append(img, link, note);
+}
+
+document.getElementById('recent')!.addEventListener('click', () => void showRecent());
+document.getElementById('save-state')!.addEventListener('click', saveSnapshot);
+document.getElementById('load-state')!.addEventListener('click', loadSnapshot);
+document.getElementById('shot')!.addEventListener('click', captureScreen);
+document.getElementById('clear-save')!.addEventListener('click', clearGameSave);
 
 document.getElementById('load')!.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
@@ -507,6 +778,7 @@ window.addEventListener('drop', (event) => {
 
 function tick(now: number): void {
   requestAnimationFrame(tick);
+  pollGamepads();
 
   const elapsed = Math.min(now - lastTime, 100);
   lastTime = now;

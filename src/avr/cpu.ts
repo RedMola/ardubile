@@ -34,6 +34,17 @@ const I = 0x80;
 
 const NO_STORE = -1;
 
+/** CPU state for a save state. */
+export interface AvrState {
+  mem: Uint8Array;
+  sreg: number;
+  sp: number;
+  pc: number;
+  cycles: number;
+  inInterrupt: boolean;
+  pending: number[];
+}
+
 export class Avr {
   readonly flash = new Uint8Array(FLASH_SIZE);
   readonly mem = new Uint8Array(MEM_SIZE);
@@ -76,6 +87,31 @@ export class Avr {
   loadFlash(bytes: Uint8Array): void {
     this.flash.fill(0xff);
     this.flash.set(bytes.subarray(0, Math.min(bytes.length, FLASH_SIZE)));
+  }
+
+  saveState(): AvrState {
+    return {
+      mem: this.mem.slice(),
+      sreg: this.sreg,
+      sp: this.sp,
+      pc: this.pc,
+      cycles: this.cycles,
+      inInterrupt: this.inInterrupt,
+      pending: this.pending.slice(),
+    };
+  }
+
+  loadState(state: AvrState): void {
+    this.mem.set(state.mem);
+    this.sreg = state.sreg;
+    this.sp = state.sp;
+    this.pc = state.pc;
+    this.cycles = state.cycles;
+    this.inInterrupt = state.inInterrupt;
+    this.pending = state.pending.slice();
+    this.t0phase = 0;
+    this.t1phase = 0;
+    this.t3phase = 0;
   }
 
   /* ------------------------------------------------------------------ */
