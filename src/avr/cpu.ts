@@ -150,6 +150,9 @@ export class Avr {
       case 0x35: // TIFR0, write one to clear
         this.mem[0x35] &= ~value & 0xff;
         return;
+      case 0x36: // TIFR1, write one to clear
+        this.mem[0x36] &= ~value & 0xff;
+        return;
       case 0x3f: {
         // EECR
         if (value & 0x01) {
@@ -904,17 +907,43 @@ export class Avr {
     if (cs1 !== 0) {
       const prescale1 = cs1 === 1 ? 1 : cs1 === 2 ? 8 : cs1 === 3 ? 64 : cs1 === 4 ? 256 : 1024;
       this.t1phase += cycles;
-      if (this.t1phase >= prescale1) {
-        const ticks = (this.t1phase / prescale1) | 0;
+      const ticks = (this.t1phase / prescale1) | 0;
+      if (ticks > 0) {
         this.t1phase -= ticks * prescale1;
-        const low = (this.mem[0x84] + ticks) & 0xff; // TCNT1L
-        if (this.mem[0x84] + ticks > 0xff) {
-          this.mem[0x85] = (this.mem[0x85] + 1) & 0xff;
-          this.mem[0x36] |= 0x01; // TOV1
-          if (this.mem[0x6f] & 0x01) this.raise(VEC.TIMER1_OVF);
-        }
-        this.mem[0x84] = low;
+        this.tickTimer1(ticks);
       }
     }
+  }
+
+  /** Timer1 in normal, CTC and fast PWM modes, including compare A. */
+  private tickTimer1(ticks: number): void {
+    const mem = this.mem;
+    let tcnt = mem[0x84] | (mem[0x85] << 8);
+    const ocr1a = mem[0x88] | (mem[0x89] << 8);
+    const wgm = ((mem[0x81] >> 1) & 0x0c) | (mem[0x80] & 0x03);
+    const top = wgm === 4 || wgm === 15 ? ocr1a : 0xffff;
+
+    if (top < 0xffff) {
+      const period = top + 1;
+      const total = tcnt + ticks;
+      const wraps = (total / period) | 0;
+      tcnt = total % period;
+      if (wraps > 0) {
+        mem[0x36] |= 0x02; // OCF1A: the counter reached TOP
+        if (wgm === 15) mem[0x36] |= 0x01; // TOV1
+        if (mem[0x6f] & 0x02) this.raise(VEC.TIMER1_COMPA);
+        if (wgm === 15 && mem[0x6f] & 0x01) this.raise(VEC.TIMER1_OVF);
+      }
+    } else {
+      const total = tcnt + ticks;
+      if (total > 0xffff) {
+        mem[0x36] |= 0x01; // TOV1
+        if (mem[0x6f] & 0x01) this.raise(VEC.TIMER1_OVF);
+      }
+      tcnt = total & 0xffff;
+    }
+
+    mem[0x84] = tcnt & 0xff;
+    mem[0x85] = tcnt >> 8;
   }
 }

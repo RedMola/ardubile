@@ -3,6 +3,11 @@
  * Covers the commands the Arduboy library sends, plus the usual
  * power and orientation commands used by homebrew games.
  */
+/** Bits set in at least two of the three bytes. */
+function majority(a: number, b: number, c: number): number {
+  return (a & b) | (a & c) | (b & c);
+}
+
 export class Ssd1306 {
   readonly width = 128;
   readonly height = 64;
@@ -11,6 +16,11 @@ export class Ssd1306 {
   readonly vram = new Uint8Array(128 * 8);
   /** Visible pixels, 1 = lit. */
   readonly pixels = new Uint8Array(128 * 64);
+  /** Last three finished grayscale planes, combined on screen. */
+  private readonly planes = [new Uint8Array(128 * 8), new Uint8Array(128 * 8), new Uint8Array(128 * 8)];
+  private planeIndex = 0;
+  private grayPlanes = 0;
+  private a8Count = 0;
 
   private column = 0;
   private page = 0;
@@ -36,6 +46,10 @@ export class Ssd1306 {
   reset(): void {
     this.vram.fill(0);
     this.pixels.fill(0);
+    for (const plane of this.planes) plane.fill(0);
+    this.planeIndex = 0;
+    this.grayPlanes = 0;
+    this.a8Count = 0;
     this.column = 0;
     this.page = 0;
     this.columnStart = 0;
@@ -182,6 +196,15 @@ export class Ssd1306 {
           this.column = this.columnStart;
         }
         break;
+      case 0xa8:
+        this.a8Count++;
+        // Grayscale libraries switch the multiplex ratio for every plane.
+        if (this.a8Count > 2) this.grayPlanes++;
+        if (this.grayPlanes > 0 && value === 63) {
+          this.planes[this.planeIndex].set(this.vram);
+          this.planeIndex = (this.planeIndex + 1) % this.planes.length;
+        }
+        break;
       case 0x22:
         if (index === 0) {
           this.pageStart = value & 0x07;
@@ -235,12 +258,28 @@ export class Ssd1306 {
     if (!this.dirty) return this.pixels;
     const px = this.pixels;
     px.fill(0);
+    // Grayscale games overwrite the screen several times per frame. A pixel
+    // from most of the last three planes shows as lit.
+    const gray = this.grayPlanes > 0;
+    const [p0, p1, p2] = this.planes;
     if (this.displayOn) {
       for (let page = 0; page < 8; page++) {
         for (let column = 0; column < 128; column++) {
-          let bits = this.allPixelsOn ? 0xff : this.vram[page * 128 + column];
+          const at = page * 128 + column;
+          let bits = this.allPixelsOn
+            ? 0xff
+            : gray
+              ? majority(p0[at], p1[at], p2[at])
+              : this.vram[at];
           if (this.inverted) bits = ~bits & 0xff;
           if (bits === 0) continue;
+          if (gray) {
+            const y = (7 - page) * 8;
+            for (let bit = 0; bit < 8; bit++) {
+              if (bits & (1 << bit)) px[(y + bit) * 128 + (127 - column)] = 1;
+            }
+            continue;
+          }
           const x = this.segmentRemap ? column : 127 - column;
           for (let bit = 0; bit < 8; bit++) {
             if (bits & (1 << bit)) {

@@ -331,23 +331,39 @@ body {
   }
 }
 
-/* landscape: put the screen beside the controls */
-@media (orientation: landscape) and (min-width: 640px) {
+/* landscape phones: dpad/joystick left of the screen, A/B right of it */
+@media (orientation: landscape) and (max-height: 620px) {
+  .app {
+    max-width: 1000px;
+    padding-left: max(10px, env(safe-area-inset-left));
+    padding-right: max(10px, env(safe-area-inset-right));
+    gap: 8px;
+  }
   .device {
-    flex: 0 1 auto;
-    flex-direction: row;
+    display: grid;
+    grid-template-columns: minmax(110px, 0.8fr) minmax(0, 2fr) minmax(110px, 0.8fr);
+    grid-template-areas: "left screen right";
     align-items: center;
+    gap: 12px;
+    padding: 12px;
   }
   .screen-frame {
-    flex: 1.4;
+    grid-area: screen;
+    width: 100%;
+    max-width: calc((100dvh - 170px) * 2 + 22px);
+    margin: 0 auto;
   }
   .controls {
-    flex: 1;
-    flex-direction: column-reverse;
-    gap: 22px;
-    padding: 0;
+    display: contents;
   }
-  .app {
-    max-width: 900px;
+  .dpad,
+  .joystick {
+    grid-area: left;
+    justify-self: center;
+  }
+  .ab {
+    grid-area: right;
+    justify-self: center;
+    padding-right: 0;
   }
 }
