@@ -200,7 +200,7 @@ export class Ssd1306 {
         this.a8Count++;
         // Grayscale libraries switch the multiplex ratio for every plane.
         if (this.a8Count > 2) this.grayPlanes++;
-        if (this.grayPlanes > 0 && value === 63) {
+        if (this.grayPlanes > 0 && value === 0) {
           this.planes[this.planeIndex].set(this.vram);
           this.planeIndex = (this.planeIndex + 1) % this.planes.length;
         }
