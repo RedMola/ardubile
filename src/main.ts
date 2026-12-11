@@ -348,7 +348,9 @@ async function openFile(file: File): Promise<void> {
       let fxSave: Uint8Array | undefined;
       if (info) {
         try {
-          const json = JSON.parse(new TextDecoder().decode(info.data));
+          const text = new TextDecoder().decode(info.data);
+          // Some packages ship info.json with trailing commas.
+          const json = JSON.parse(text.replace(/,(\s*[}\]])/g, '$1'));
           if (typeof json.title === 'string' && json.title.trim()) name = json.title.trim();
           else if (typeof json.name === 'string' && json.name.trim()) name = json.name.trim();
           if (Array.isArray(json.binaries)) {
@@ -361,7 +363,7 @@ async function openFile(file: File): Promise<void> {
           /* keep the file name */
         }
       }
-      if (!fxData) fxData = entryFor('fxdata-data.bin');
+      if (!fxData) fxData = entryFor('fxdata.bin') ?? entryFor('fxdata-data.bin');
       if (!fxSave) fxSave = entryFor('fxdata-save.bin');
       const hex = entries.find((entry) => entry.name.toLowerCase().endsWith('.hex'));
       if (!hex) throw new Error('.arduboy 파일 안에 .hex 가 없습니다');
