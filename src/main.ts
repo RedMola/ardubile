@@ -16,8 +16,8 @@ const canvas = document.getElementById('screen') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d', { alpha: false })!;
 const image = ctx.createImageData(128, 64);
 const pixels = image.data;
-const LIT = [0xe9, 0xf4, 0xff];
-const DARK = [0x08, 0x0b, 0x10];
+let LIT = [0xe9, 0xf4, 0xff];
+let DARK = [0x08, 0x0b, 0x10];
 for (let i = 0; i < 128 * 64; i++) {
   pixels[i * 4] = DARK[0];
   pixels[i * 4 + 1] = DARK[1];
@@ -44,6 +44,7 @@ const modeButton = document.getElementById('mode') as HTMLButtonElement;
 const soundButton = document.getElementById('sound') as HTMLButtonElement;
 const volumeInput = document.getElementById('volume') as HTMLInputElement;
 const speedSelect = document.getElementById('speed') as HTMLSelectElement;
+const themeSelect = document.getElementById('theme') as HTMLSelectElement;
 const sheetEl = document.getElementById('sheet') as HTMLElement;
 const sheetTitle = document.getElementById('sheet-title') as HTMLElement;
 const sheetBody = document.getElementById('sheet-body') as HTMLElement;
@@ -76,6 +77,49 @@ try {
   /* ignore */
 }
 speedSelect.value = String(speed);
+
+const THEMES = ['dark', 'light', 'green', 'amber'];
+let theme = 'dark';
+try {
+  const savedTheme = localStorage.getItem('arduboy-theme');
+  if (savedTheme && THEMES.includes(savedTheme)) theme = savedTheme;
+} catch {
+  /* ignore */
+}
+
+function colorOf(value: string): number[] | null {
+  const match = /^#?([0-9a-f]{6})$/i.exec(value.trim());
+  if (!match) return null;
+  const n = parseInt(match[1], 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+/** The screen colours live in CSS, so every theme can tint the OLED. */
+function readScreenColors(): void {
+  const style = getComputedStyle(document.documentElement);
+  const lit = colorOf(style.getPropertyValue('--lit'));
+  const dark = colorOf(style.getPropertyValue('--dark'));
+  if (lit) LIT = lit;
+  if (dark) DARK = dark;
+}
+
+function applyTheme(name: string, redraw = true): void {
+  theme = THEMES.includes(name) ? name : 'dark';
+  document.documentElement.dataset.theme = theme;
+  themeSelect.value = theme;
+  readScreenColors();
+  if (redraw) {
+    boy.display.dirty = true;
+    draw();
+  }
+  try {
+    localStorage.setItem('arduboy-theme', theme);
+  } catch {
+    /* ignore */
+  }
+}
+
+themeSelect.addEventListener('change', () => applyTheme(themeSelect.value));
 
 let running = true;
 let eepromSaveTimer = 0;
@@ -814,6 +858,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) buzzer.stop();
 });
 
+applyTheme(theme, false);
 startGame(demoHex, 'demo');
 requestAnimationFrame(tick);
 
