@@ -24,6 +24,17 @@ export class Arduboy implements AvrBoard {
   private chipSelect = false;
   private dataMode = false;
 
+  /** Speaker pin changes, stamped with the cycle they happened on. */
+  readonly audio = {
+    start: 0,
+    events: [] as number[],
+    pin6: 0,
+    pin7: 0,
+    last6: 0,
+    last7: 0,
+    level: 0,
+  };
+
   /** Called after the game writes to EEPROM. */
   onEepromChange?: (eeprom: Uint8Array) => void;
   /** Called after the game writes to the FX save area. */
@@ -82,6 +93,77 @@ export class Arduboy implements AvrBoard {
     return this.fx.getSave();
   }
 
+  /** Start a fresh speaker log for one video frame. */
+  beginAudioFrame(): void {
+    this.audio.start = this.cpu.cycles;
+    this.audio.events.length = 0;
+  }
+
+  /** Speaker events of the last frame: [cycle, level, ...] and the frame length. */
+  endAudioFrame(): { events: number[]; cycles: number } {
+    return { events: this.audio.events, cycles: this.cpu.cycles - this.audio.start };
+  }
+
+  /** True while Timer4 drives the speaker pins as PWM outputs. */
+  private timer4Pwm(): boolean {
+    // COM4A (bit 6) and COM4B (bit 4) enable the compare outputs.
+    return (this.cpu.mem[0xc0] & 0x50) !== 0 && (this.cpu.mem[0xc1] & 0x0f) !== 0;
+  }
+
+  /** The speaker sits between PC6 and PC7. Track which one is driven. */
+  private trackSpeaker(value: number): void {
+    if (this.timer4Pwm()) return; // the timer owns the pins, not the port
+    const a = this.audio;
+    const pin6 = (value >> 6) & 1;
+    const pin7 = (value >> 7) & 1;
+    if (pin6 !== a.pin6) {
+      a.pin6 = pin6;
+      a.last6 = this.cpu.cycles;
+    }
+    if (pin7 !== a.pin7) {
+      a.pin7 = pin7;
+      a.last7 = this.cpu.cycles;
+    }
+    const level = (a.last6 >= a.last7 ? a.pin6 : a.pin7) ? 127 : -127;
+    if (level !== a.level) {
+      a.level = level;
+      a.events.push(this.cpu.cycles - a.start, level);
+    }
+  }
+
+  /**
+   * PWM audio: the game changes the Timer4 compare value to shape a wave.
+   * The pin switches far above the audio rate, so its average is the sound.
+   */
+  private sampleTimer4(): void {
+    const a = this.audio;
+    const mem = this.cpu.mem;
+    let level = 0;
+    if (this.timer4Pwm()) {
+      const top = mem[0xd1] || 1; // OCR4C
+      const compare = Math.min(mem[0xcf], top); // OCR4A
+      level = Math.round((compare / top) * 127);
+    }
+    if (level !== a.level) {
+      a.level = level;
+      a.events.push(this.cpu.cycles - a.start, level);
+    }
+  }
+
+  ioWritten(address: number, _value: number): void {
+    switch (address) {
+      case 0xc0: // TCCR4A
+      case 0xc1: // TCCR4B
+      case 0xc3: // TCCR4D
+      case 0xcf: // OCR4A
+      case 0xd1: // OCR4C
+        this.sampleTimer4();
+        return;
+      default:
+        return;
+    }
+  }
+
   /** Run one video frame worth of cycles. */
   runFrame(cycles = CYCLES_PER_FRAME): void {
     const cpu = this.cpu;
@@ -122,6 +204,10 @@ export class Arduboy implements AvrBoard {
   }
 
   portWritten(port: number, value: number, _ddr: number): void {
+    if (port === 1) {
+      this.trackSpeaker(value);
+      return;
+    }
     if (port !== 3) return; // the OLED and the FX flash live on PORTD
     this.fx.select((value & 0x02) === 0); // flash chip select is PD1
     const resetHigh = (value & 0x80) !== 0;

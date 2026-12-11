@@ -11,6 +11,8 @@ export interface AvrBoard {
   portWritten(port: number, value: number, ddr: number): void;
   /** Called for every byte clocked out of the SPI data register. Returns the byte clocked in. */
   spiTransfer(byte: number): number;
+  /** Called after a plain I/O register write, for peripherals the board watches. */
+  ioWritten?(address: number, value: number): void;
   eepromRead(address: number): number;
   eepromWrite(address: number, value: number): void;
 }
@@ -47,6 +49,7 @@ export class Avr {
 
   private t0phase = 0;
   private t1phase = 0;
+  private t3phase = 0;
 
   board: AvrBoard;
 
@@ -65,6 +68,7 @@ export class Avr {
     this.pending.length = 0;
     this.t0phase = 0;
     this.t1phase = 0;
+    this.t3phase = 0;
     this.mem[REG.SPL] = this.sp & 0xff;
     this.mem[REG.SPH] = this.sp >> 8;
   }
@@ -153,6 +157,9 @@ export class Avr {
       case 0x36: // TIFR1, write one to clear
         this.mem[0x36] &= ~value & 0xff;
         return;
+      case 0x38: // TIFR3, write one to clear
+        this.mem[0x38] &= ~value & 0xff;
+        return;
       case 0x3f: {
         // EECR
         if (value & 0x01) {
@@ -191,6 +198,7 @@ export class Avr {
         return;
       default:
         this.mem[addr] = value;
+        this.board.ioWritten?.(addr, value);
         return;
     }
   }
@@ -913,6 +921,51 @@ export class Avr {
         this.tickTimer1(ticks);
       }
     }
+
+    const cs3 = this.mem[0x91] & 0x07; // TCCR3B
+    if (cs3 !== 0) {
+      const prescale3 = cs3 === 1 ? 1 : cs3 === 2 ? 8 : cs3 === 3 ? 64 : cs3 === 4 ? 256 : cs3 === 5 ? 1024 : 0;
+      if (prescale3 !== 0) {
+        this.t3phase += cycles;
+        const ticks = (this.t3phase / prescale3) | 0;
+        if (ticks > 0) {
+          this.t3phase -= ticks * prescale3;
+          this.tickTimer3(ticks);
+        }
+      }
+    }
+  }
+
+  /** Timer3, used by the tone libraries: CTC mode with compare A. */
+  private tickTimer3(ticks: number): void {
+    const mem = this.mem;
+    let tcnt = mem[0x94] | (mem[0x95] << 8);
+    const ocr3a = mem[0x98] | (mem[0x99] << 8);
+    const wgm = ((mem[0x91] >> 1) & 0x0c) | (mem[0x90] & 0x03);
+    const top = wgm === 4 || wgm === 15 ? ocr3a : 0xffff;
+
+    if (top < 0xffff) {
+      const period = top + 1;
+      const total = tcnt + ticks;
+      const wraps = (total / period) | 0;
+      tcnt = total % period;
+      if (wraps > 0) {
+        mem[0x38] |= 0x02; // OCF3A
+        if (wgm === 15) mem[0x38] |= 0x01; // TOV3
+        if (mem[0x71] & 0x02) this.raise(VEC.TIMER3_COMPA);
+        if (wgm === 15 && mem[0x71] & 0x01) this.raise(VEC.TIMER3_OVF);
+      }
+    } else {
+      const total = tcnt + ticks;
+      if (total > 0xffff) {
+        mem[0x38] |= 0x01; // TOV3
+        if (mem[0x71] & 0x01) this.raise(VEC.TIMER3_OVF);
+      }
+      tcnt = total & 0xffff;
+    }
+
+    mem[0x94] = tcnt & 0xff;
+    mem[0x95] = tcnt >> 8;
   }
 
   /** Timer1 in normal, CTC and fast PWM modes, including compare A. */

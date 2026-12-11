@@ -1,6 +1,7 @@
 import './style.css';
 import demoHex from './game/demo.hex?raw';
 import { Arduboy, BTN, CYCLES_PER_FRAME } from './avr/machine';
+import { Buzzer } from './audio';
 import { parseIntelHex } from './avr/hex';
 import { isZip, readZip } from './avr/zip';
 
@@ -37,10 +38,20 @@ const hintEl = document.getElementById('hint')!;
 const fileInput = document.getElementById('file') as HTMLInputElement;
 const dropEl = document.getElementById('drop')!;
 const modeButton = document.getElementById('mode') as HTMLButtonElement;
+const soundButton = document.getElementById('sound') as HTMLButtonElement;
 const dpadEl = document.querySelector('.dpad') as HTMLElement;
 const joystickEl = document.getElementById('joystick') as HTMLElement;
 const stickBase = document.getElementById('stick-base') as HTMLElement;
 const stickKnob = document.getElementById('stick-knob') as HTMLElement;
+
+const buzzer = new Buzzer();
+let soundOn = true;
+try {
+  soundOn = localStorage.getItem('arduboy-sound') !== 'off';
+} catch {
+  /* ignore */
+}
+buzzer.enabled = soundOn;
 
 let running = true;
 let eepromSaveTimer = 0;
@@ -235,6 +246,33 @@ stickBase.addEventListener('contextmenu', (event) => event.preventDefault());
 applyMode();
 
 /* ------------------------------------------------------------------ */
+/* Sound                                                              */
+/* ------------------------------------------------------------------ */
+
+function applySound(): void {
+  buzzer.enabled = soundOn;
+  soundButton.textContent = soundOn ? '소리 끔' : '소리 켬';
+  soundButton.setAttribute('aria-pressed', String(soundOn));
+  if (!soundOn) buzzer.stop();
+  try {
+    localStorage.setItem('arduboy-sound', soundOn ? 'on' : 'off');
+  } catch {
+    /* ignore */
+  }
+}
+
+soundButton.addEventListener('click', () => {
+  soundOn = !soundOn;
+  applySound();
+  if (soundOn) buzzer.resume();
+});
+
+// Browsers only allow audio after a user gesture.
+window.addEventListener('pointerdown', () => buzzer.resume(), true);
+window.addEventListener('keydown', () => buzzer.resume(), true);
+applySound();
+
+/* ------------------------------------------------------------------ */
 /* Games                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -320,6 +358,7 @@ function startGame(hexText: string, name: string, fxData?: Uint8Array, fxSave?: 
   if (fxData) boy.loadFxData(fxData, loadFxSave(name) ?? fxSave);
   else boy.unloadFxData();
   gameNameEl.textContent = name;
+  buzzer.stop();
   accumulator = 0;
   lastTime = performance.now();
   running = true;
@@ -386,12 +425,14 @@ fileInput.addEventListener('change', () => {
 
 document.getElementById('reset')!.addEventListener('click', () => {
   boy.powerOn();
+  buzzer.stop();
   applyButtons();
   draw();
 });
 
 pauseButton.addEventListener('click', () => {
   running = !running;
+  if (!running) buzzer.stop();
   pauseButton.textContent = running ? '일시정지' : '계속';
   pauseButton.setAttribute('aria-pressed', String(!running));
   lastTime = performance.now();
@@ -433,7 +474,10 @@ function tick(now: number): void {
     accumulator += elapsed;
     let steps = 0;
     while (accumulator >= FRAME_MS && steps < 2) {
+      boy.beginAudioFrame();
       boy.runFrame(CYCLES_PER_FRAME);
+      const frame = boy.endAudioFrame();
+      if (soundOn) buzzer.playFrame(frame.events, frame.cycles);
       accumulator -= FRAME_MS;
       steps++;
     }
@@ -453,6 +497,7 @@ function tick(now: number): void {
 document.addEventListener('visibilitychange', () => {
   lastTime = performance.now();
   accumulator = 0;
+  if (document.hidden) buzzer.stop();
 });
 
 startGame(demoHex, 'demo');
