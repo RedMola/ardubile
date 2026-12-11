@@ -11,7 +11,12 @@ const FX_SAVE_PREFIX = 'arduboy-fx-save:';
 
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d', { alpha: false })!;
-const image = ctx.createImageData(128, 64);
+// The emulator always draws 128x64 here; the visible canvas may be larger.
+const frameCanvas = document.createElement('canvas');
+frameCanvas.width = 128;
+frameCanvas.height = 64;
+const frameCtx = frameCanvas.getContext('2d', { alpha: false })!;
+const image = frameCtx.createImageData(128, 64);
 const pixels = image.data;
 const LIT = [0xe9, 0xf4, 0xff];
 const DARK = [0x08, 0x0b, 0x10];
@@ -40,6 +45,8 @@ const dropEl = document.getElementById('drop')!;
 const modeButton = document.getElementById('mode') as HTMLButtonElement;
 const soundButton = document.getElementById('sound') as HTMLButtonElement;
 const volumeInput = document.getElementById('volume') as HTMLInputElement;
+const speedSelect = document.getElementById('speed') as HTMLSelectElement;
+const hdButton = document.getElementById('hd') as HTMLButtonElement;
 const dpadEl = document.querySelector('.dpad') as HTMLElement;
 const joystickEl = document.getElementById('joystick') as HTMLElement;
 const stickBase = document.getElementById('stick-base') as HTMLElement;
@@ -59,6 +66,18 @@ try {
 buzzer.enabled = soundOn;
 buzzer.setVolume(volume / 100);
 volumeInput.value = String(volume);
+
+const SPEEDS = [0.5, 1, 1.5, 2];
+let speed = 1;
+let hd = false;
+try {
+  const savedSpeed = Number(localStorage.getItem('arduboy-speed'));
+  if (SPEEDS.includes(savedSpeed)) speed = savedSpeed;
+  hd = localStorage.getItem('arduboy-hd') === 'on';
+} catch {
+  /* ignore */
+}
+speedSelect.value = String(speed);
 
 let running = true;
 let eepromSaveTimer = 0;
@@ -82,8 +101,70 @@ function blit(pixelData: Uint8Array): void {
     pixels[o + 1] = on ? LIT[1] : DARK[1];
     pixels[o + 2] = on ? LIT[2] : DARK[2];
   }
-  ctx.putImageData(image, 0, 0);
+  frameCtx.putImageData(image, 0, 0);
+  if (hd) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(frameCanvas, 0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.drawImage(frameCanvas, 0, 0);
+  }
 }
+
+/** High resolution mode draws at the device pixel size of the screen. */
+function resizeScreen(): void {
+  if (!hd) {
+    if (canvas.width !== 128 || canvas.height !== 64) {
+      canvas.width = 128;
+      canvas.height = 64;
+    }
+    return;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const width = Math.max(128, Math.round(rect.width * dpr));
+  const height = Math.max(64, Math.round(rect.height * dpr));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  ctx.imageSmoothingEnabled = false;
+}
+
+function applyHd(): void {
+  hdButton.textContent = hd ? '기본 화면' : '고해상도';
+  hdButton.setAttribute('aria-pressed', String(hd));
+  resizeScreen();
+  boy.display.dirty = true;
+  draw();
+  try {
+    localStorage.setItem('arduboy-hd', hd ? 'on' : 'off');
+  } catch {
+    /* ignore */
+  }
+}
+
+hdButton.addEventListener('click', () => {
+  hd = !hd;
+  applyHd();
+});
+
+window.addEventListener('resize', () => {
+  resizeScreen();
+  boy.display.dirty = true;
+  draw();
+});
+
+speedSelect.addEventListener('change', () => {
+  speed = Number(speedSelect.value);
+  if (!SPEEDS.includes(speed)) speed = 1;
+  accumulator = 0;
+  lastTime = performance.now();
+  try {
+    localStorage.setItem('arduboy-speed', String(speed));
+  } catch {
+    /* ignore */
+  }
+});
 
 function draw(): void {
   const display = boy.display;
@@ -489,21 +570,22 @@ function tick(now: number): void {
   lastTime = now;
 
   if (running) {
-    accumulator += elapsed;
+    accumulator += elapsed * speed;
     let steps = 0;
-    while (accumulator >= FRAME_MS && steps < 2) {
+    const maxSteps = Math.ceil(3 * speed);
+    while (accumulator >= FRAME_MS && steps < maxSteps) {
       boy.beginAudioFrame();
       boy.runFrame(CYCLES_PER_FRAME);
       const frame = boy.endAudioFrame();
-      if (soundOn) buzzer.playFrame(frame.events, frame.cycles);
+      if (soundOn) buzzer.playFrame(frame.events, frame.cycles, speed);
       accumulator -= FRAME_MS;
       steps++;
+      frameCounter++;
     }
-    if (accumulator > FRAME_MS * 3) accumulator = 0;
+    if (accumulator > FRAME_MS * (3 + speed)) accumulator = 0;
     draw();
   }
 
-  frameCounter++;
   fpsTimer += elapsed;
   if (fpsTimer >= 500) {
     fpsEl.textContent = Math.round((frameCounter * 1000) / fpsTimer) + ' fps';
@@ -518,6 +600,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) buzzer.stop();
 });
 
+applyHd();
 startGame(demoHex, 'demo');
 requestAnimationFrame(tick);
 

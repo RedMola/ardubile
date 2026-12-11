@@ -47,14 +47,14 @@ export class Buzzer {
     if (this.gainNode) this.gainNode.gain.value = this.volume * 0.3;
   }
 
-  /** Queue the sound of one emulated frame. */
-  playFrame(events: number[], cycles: number): void {
+  /** Queue the sound of one emulated frame, played at the emulator speed. */
+  playFrame(events: number[], cycles: number, speed = 1): void {
     const ctx = this.ctx;
     const out = this.out;
     if (!this.enabled || !ctx || !out || ctx.state !== 'running' || cycles <= 0) return;
 
     const rate = ctx.sampleRate;
-    const count = Math.max(1, Math.round((cycles / F_CPU) * rate));
+    const count = Math.max(1, Math.round((cycles / F_CPU / speed) * rate));
     const buffer = ctx.createBuffer(1, count, rate);
     const data = buffer.getChannelData(0);
     let level = this.level;
