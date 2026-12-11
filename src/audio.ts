@@ -7,9 +7,12 @@ const F_CPU = 16000000;
  */
 export class Buzzer {
   enabled = true;
+  /** 0 to 1. */
+  volume = 0.7;
 
   private ctx: AudioContext | null = null;
   private out: AudioNode | null = null;
+  private gainNode: GainNode | null = null;
   private nextTime = 0;
   private level = 0;
   private lastX = 0;
@@ -29,12 +32,19 @@ export class Buzzer {
       filter.type = 'lowpass';
       filter.frequency.value = 6000;
       const gain = ctx.createGain();
-      gain.gain.value = 0.2;
+      gain.gain.value = this.volume * 0.3;
       filter.connect(gain).connect(ctx.destination);
       this.ctx = ctx;
       this.out = filter;
+      this.gainNode = gain;
     }
     if (this.ctx.state !== 'running') void this.ctx.resume();
+  }
+
+  /** Set the loudness, 0 to 1. */
+  setVolume(value: number): void {
+    this.volume = Math.max(0, Math.min(1, value));
+    if (this.gainNode) this.gainNode.gain.value = this.volume * 0.3;
   }
 
   /** Queue the sound of one emulated frame. */

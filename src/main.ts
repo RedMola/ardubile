@@ -39,6 +39,7 @@ const fileInput = document.getElementById('file') as HTMLInputElement;
 const dropEl = document.getElementById('drop')!;
 const modeButton = document.getElementById('mode') as HTMLButtonElement;
 const soundButton = document.getElementById('sound') as HTMLButtonElement;
+const volumeInput = document.getElementById('volume') as HTMLInputElement;
 const dpadEl = document.querySelector('.dpad') as HTMLElement;
 const joystickEl = document.getElementById('joystick') as HTMLElement;
 const stickBase = document.getElementById('stick-base') as HTMLElement;
@@ -46,12 +47,18 @@ const stickKnob = document.getElementById('stick-knob') as HTMLElement;
 
 const buzzer = new Buzzer();
 let soundOn = true;
+let volume = 70;
 try {
   soundOn = localStorage.getItem('arduboy-sound') !== 'off';
+  const raw = localStorage.getItem('arduboy-volume');
+  const saved = raw === null ? NaN : Number(raw);
+  if (Number.isFinite(saved) && saved >= 0 && saved <= 100) volume = saved;
 } catch {
   /* ignore */
 }
 buzzer.enabled = soundOn;
+buzzer.setVolume(volume / 100);
+volumeInput.value = String(volume);
 
 let running = true;
 let eepromSaveTimer = 0;
@@ -253,6 +260,7 @@ function applySound(): void {
   buzzer.enabled = soundOn;
   soundButton.textContent = soundOn ? '소리 끔' : '소리 켬';
   soundButton.setAttribute('aria-pressed', String(soundOn));
+  volumeInput.disabled = !soundOn;
   if (!soundOn) buzzer.stop();
   try {
     localStorage.setItem('arduboy-sound', soundOn ? 'on' : 'off');
@@ -265,6 +273,16 @@ soundButton.addEventListener('click', () => {
   soundOn = !soundOn;
   applySound();
   if (soundOn) buzzer.resume();
+});
+
+volumeInput.addEventListener('input', () => {
+  volume = Number(volumeInput.value);
+  buzzer.setVolume(volume / 100);
+  try {
+    localStorage.setItem('arduboy-volume', String(volume));
+  } catch {
+    /* ignore */
+  }
 });
 
 // Browsers only allow audio after a user gesture.
