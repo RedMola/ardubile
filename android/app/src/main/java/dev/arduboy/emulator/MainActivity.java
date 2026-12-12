@@ -3,7 +3,10 @@ package dev.arduboy.emulator;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -18,6 +21,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -31,6 +35,9 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ValueCallback<Uri[]> pendingFileCallback;
+    private boolean pageReady;
+    private String pendingName;
+    private String pendingBase64;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -72,6 +79,12 @@ public class MainActivity extends Activity {
                             null, null);
                 }
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageReady = true;
+                openPendingGame();
+            }
         });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -97,6 +110,98 @@ public class MainActivity extends Activity {
         setContentView(webView);
         webView.loadUrl("https://arduboy.local/index.html");
         hideSystemBars();
+        handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    /** Opens a game that was tapped in a file manager or shared to the app. */
+    private void handleIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(action)) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        }
+        if (uri == null) {
+            return;
+        }
+        String name = displayName(uri);
+        try (java.io.InputStream stream = getContentResolver().openInputStream(uri)) {
+            if (stream == null) {
+                return;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = stream.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+            pendingName = name;
+            pendingBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+            openPendingGame();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void openPendingGame() {
+        if (!pageReady || pendingBase64 == null || webView == null) {
+            return;
+        }
+        String js = "window.arduboyOpenGame&&window.arduboyOpenGame(" + jsString(pendingName)
+                + ",'" + pendingBase64 + "')";
+        webView.evaluateJavascript(js, null);
+        pendingBase64 = null;
+    }
+
+    private static String jsString(String text) {
+        String safe = text == null ? "game" : text;
+        safe = safe.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ").replace("\r", " ");
+        return "'" + safe + "'";
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    String name = cursor.getString(index);
+                    if (name != null && !name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            /* fall back to the last path segment */
+        }
+        String last = uri.getLastPathSegment();
+        return last == null || last.isEmpty() ? "game.arduboy" : last;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.evaluateJavascript("window.arduboyAppResume&&window.arduboyAppResume()", null);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.evaluateJavascript("window.arduboyAppPause&&window.arduboyAppPause()", null);
+        }
+        super.onPause();
     }
 
     @Override

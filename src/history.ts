@@ -1,4 +1,4 @@
-/** Recently opened games, kept in IndexedDB so large files fit. */
+/** Games the user has opened, kept in IndexedDB so large files fit. */
 export interface RecentGame {
   name: string;
   fileName: string;
@@ -7,6 +7,7 @@ export interface RecentGame {
   author?: string;
   version?: string;
   thumbnail?: string;
+  favorite?: boolean;
 }
 
 export interface RecentEntry {
@@ -20,7 +21,8 @@ export interface RecentEntry {
 
 const DB_NAME = 'arduboy-recent';
 const STORE = 'games';
-const LIMIT = 6;
+/** The library keeps every game a phone can hold. */
+const LIMIT = 100;
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -52,12 +54,25 @@ export async function listRecent(): Promise<RecentGame[]> {
 }
 
 export async function addRecent(entry: RecentEntry): Promise<void> {
-  const record: RecentGame = { ...entry, time: Date.now() };
+  const old = await withStore<RecentGame | undefined>('readonly', (store) => store.get(entry.name));
+  const record: RecentGame = { ...entry, time: Date.now(), favorite: old?.favorite ?? false };
   await withStore('readwrite', (store) => store.put(record));
   const all = await listRecent();
-  for (const old of all.slice(LIMIT)) {
-    await withStore('readwrite', (store) => store.delete(old.name));
+  for (const extra of all.slice(LIMIT)) {
+    await withStore('readwrite', (store) => store.delete(extra.name));
   }
+}
+
+export async function setFavorite(name: string, favorite: boolean): Promise<void> {
+  const game = await withStore<RecentGame | undefined>('readonly', (store) => store.get(name));
+  if (game) await withStore('readwrite', (store) => store.put({ ...game, favorite }));
+}
+
+export async function renameRecent(oldName: string, newName: string): Promise<void> {
+  const game = await withStore<RecentGame | undefined>('readonly', (store) => store.get(oldName));
+  if (!game) return;
+  await withStore('readwrite', (store) => store.delete(oldName));
+  await withStore('readwrite', (store) => store.put({ ...game, name: newName }));
 }
 
 export async function removeRecent(name: string): Promise<void> {

@@ -6,7 +6,17 @@ import type { Ssd1306State } from './avr/display';
 import { Buzzer } from './audio';
 import { parseIntelHex } from './avr/hex';
 import { isZip, readZip } from './avr/zip';
-import { addRecent, clearRecent, listRecent, removeRecent, type RecentEntry, type RecentGame } from './history';
+import {
+  addRecent,
+  clearRecent,
+  listRecent,
+  removeRecent,
+  renameRecent,
+  setFavorite,
+  type RecentEntry,
+  type RecentGame,
+} from './history';
+import { disassemble } from './disasm';
 
 const FRAME_MS = 1000 / 60;
 const EEPROM_PREFIX = 'arduboy-eeprom:';
@@ -50,6 +60,7 @@ const themeSelect = document.getElementById('theme') as HTMLSelectElement;
 const screenColorSelect = document.getElementById('screen-color') as HTMLSelectElement;
 const lcdSelect = document.getElementById('screen-lcd') as HTMLSelectElement;
 const screenFrame = document.querySelector('.screen-frame') as HTMLElement;
+const rewindButton = document.getElementById('rewind') as HTMLButtonElement;
 const sheetEl = document.getElementById('sheet') as HTMLElement;
 const sheetTitle = document.getElementById('sheet-title') as HTMLElement;
 const sheetBody = document.getElementById('sheet-body') as HTMLElement;
@@ -162,6 +173,55 @@ lcdSelect.addEventListener('change', () => {
   applyScreen();
 });
 
+/* ------------------------------------------------------------------ */
+/* Controls and power saving                                          */
+/* ------------------------------------------------------------------ */
+
+let padScale = 100;
+let padOpacity = 100;
+let hand: 'right' | 'left' = 'right';
+let vibrateOn = true;
+let turbo = false;
+let powerSaver = false;
+try {
+  const num = (key: string, min: number, max: number, fallback: number): number => {
+    const saved = Number(localStorage.getItem(key));
+    return Number.isFinite(saved) && saved >= min && saved <= max ? saved : fallback;
+  };
+  padScale = num('arduboy-pad-scale', 80, 140, 100);
+  padOpacity = num('arduboy-pad-opacity', 40, 100, 100);
+  hand = localStorage.getItem('arduboy-hand') === 'left' ? 'left' : 'right';
+  vibrateOn = localStorage.getItem('arduboy-vibrate') !== 'off';
+  turbo = localStorage.getItem('arduboy-turbo') === 'on';
+  powerSaver = localStorage.getItem('arduboy-saver') === 'on';
+} catch {
+  /* ignore */
+}
+
+function applyControls(): void {
+  const root = document.documentElement;
+  root.style.setProperty('--pad-scale', String(padScale / 100));
+  root.style.setProperty('--pad-opacity', String(padOpacity / 100));
+  root.dataset.hand = hand;
+  try {
+    localStorage.setItem('arduboy-pad-scale', String(padScale));
+    localStorage.setItem('arduboy-pad-opacity', String(padOpacity));
+    localStorage.setItem('arduboy-hand', hand);
+    localStorage.setItem('arduboy-vibrate', vibrateOn ? 'on' : 'off');
+    localStorage.setItem('arduboy-turbo', turbo ? 'on' : 'off');
+    localStorage.setItem('arduboy-saver', powerSaver ? 'on' : 'off');
+  } catch {
+    /* ignore */
+  }
+}
+
+applyControls();
+
+function buzz(ms = 8): void {
+  if (!vibrateOn) return;
+  navigator.vibrate?.(ms);
+}
+
 let running = true;
 let eepromSaveTimer = 0;
 let fxSaveTimer = 0;
@@ -171,6 +231,8 @@ let accumulator = 0;
 let lastTime = performance.now();
 let frameCounter = 0;
 let fpsTimer = 0;
+let drawTick = false;
+let pausedByHide = false;
 
 /* ------------------------------------------------------------------ */
 /* Screen                                                             */
@@ -219,8 +281,10 @@ function buttonMask(): number {
   if (held('right')) mask |= BTN.RIGHT;
   if (held('down')) mask |= BTN.DOWN;
   if (held('left')) mask |= BTN.LEFT;
-  if (held('a')) mask |= BTN.A;
-  if (held('b')) mask |= BTN.B;
+  // Turbo taps A and B for the game while the player keeps them down.
+  const fire = !turbo || Math.floor(performance.now() / 70) % 2 === 0;
+  if (fire && held('a')) mask |= BTN.A;
+  if (fire && held('b')) mask |= BTN.B;
   return mask;
 }
 
@@ -277,6 +341,7 @@ window.addEventListener('keydown', (event) => {
   event.preventDefault();
   if (!buttons.has(name)) {
     buttons.add(name);
+    buzz();
     applyButtons();
   }
 });
@@ -295,6 +360,7 @@ document.querySelectorAll<HTMLElement>('[data-btn]').forEach((el) => {
     event.preventDefault();
     el.setPointerCapture?.(event.pointerId);
     buttons.add(name);
+    buzz();
     applyButtons();
   };
   const release = (event: PointerEvent) => {
@@ -525,6 +591,7 @@ function startGame(hexText: string, name: string, fxData?: Uint8Array, fxSave?: 
   accumulator = 0;
   lastTime = performance.now();
   running = true;
+  clearRewind();
   pauseButton.textContent = '일시정지';
   pauseButton.setAttribute('aria-pressed', 'false');
   draw();
@@ -613,18 +680,22 @@ function captureThumbnail(name: string, entry: RecentEntry): void {
   }, 250);
 }
 
+/** Opens game bytes from any source and files them in the library. */
+async function openGameBuffer(buffer: Uint8Array, fileName: string): Promise<void> {
+  const meta = await openBytes(buffer, fileName);
+  const entry: RecentEntry = { ...meta, fileName, data: buffer.slice().buffer };
+  try {
+    await addRecent(entry);
+    captureThumbnail(meta.name, entry);
+  } catch {
+    /* the library is optional */
+  }
+  hintEl.textContent = '방금 연 게임: ' + meta.name;
+}
+
 async function openFile(file: File): Promise<void> {
   try {
-    const buffer = new Uint8Array(await file.arrayBuffer());
-    const meta = await openBytes(buffer, file.name);
-    const entry: RecentEntry = { ...meta, fileName: file.name, data: buffer.slice().buffer };
-    try {
-      await addRecent(entry);
-      captureThumbnail(meta.name, entry);
-    } catch {
-      /* the recent list is optional */
-    }
-    hintEl.textContent = '방금 연 게임: ' + meta.name;
+    await openGameBuffer(new Uint8Array(await file.arrayBuffer()), file.name);
   } catch (error) {
     hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
   }
@@ -682,6 +753,7 @@ function openSheet(title: string): HTMLElement {
 let confirmResolve: ((ok: boolean) => void) | null = null;
 
 function closeSheet(): void {
+  window.clearInterval(devTimer);
   sheetEl.hidden = true;
   const resolve = confirmResolve;
   confirmResolve = null;
@@ -739,8 +811,166 @@ function sheetNote(text: string): void {
 /* Recent games                                                       */
 /* ------------------------------------------------------------------ */
 
-async function showRecent(): Promise<void> {
-  const body = openSheet('최근 게임');
+function moveKey(from: string, to: string): void {
+  try {
+    const value = localStorage.getItem(from);
+    if (value === null) return;
+    localStorage.setItem(to, value);
+    localStorage.removeItem(from);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Renames a game and moves its saves, states and last-game mark with it. */
+async function renameGame(game: RecentGame, newName: string): Promise<void> {
+  moveKey(EEPROM_PREFIX + game.name, EEPROM_PREFIX + newName);
+  moveKey(FX_SAVE_PREFIX + game.name, FX_SAVE_PREFIX + newName);
+  moveKey(STATE_PREFIX + game.name, STATE_PREFIX + newName);
+  for (const slot of SLOTS) {
+    const from = stateKey(game.name, slot);
+    const to = stateKey(newName, slot);
+    let text: string | null = null;
+    try {
+      text = localStorage.getItem(from);
+    } catch {
+      continue;
+    }
+    if (text === null) continue;
+    try {
+      const parsed = JSON.parse(text) as SavedState;
+      parsed.game = newName;
+      localStorage.setItem(to, JSON.stringify(parsed));
+      localStorage.removeItem(from);
+    } catch {
+      moveKey(from, to);
+    }
+  }
+  try {
+    if (localStorage.getItem(LAST_GAME_KEY) === game.name) localStorage.setItem(LAST_GAME_KEY, newName);
+  } catch {
+    /* ignore */
+  }
+  if (currentGame === game.name) {
+    currentGame = newName;
+    gameNameEl.textContent = newName;
+  }
+  await renameRecent(game.name, newName);
+  hintEl.textContent = '이름을 바꿨습니다: ' + newName;
+}
+
+function showRename(game: RecentGame): void {
+  const body = openSheet('이름 바꾸기');
+  const input = document.createElement('input');
+  input.className = 'rename-input';
+  input.value = game.name;
+  input.maxLength = 40;
+  const row = document.createElement('div');
+  row.className = 'confirm-row';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'mini-btn';
+  cancel.textContent = '취소';
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'mini-btn strong';
+  save.textContent = '저장';
+  row.append(cancel, save);
+  body.append(input, row);
+  cancel.addEventListener('click', closeSheet);
+  save.addEventListener('click', () => {
+    void (async () => {
+      const name = input.value.trim();
+      if (!name || name === game.name) {
+        closeSheet();
+        return;
+      }
+      await renameGame(game, name);
+      await showLibrary();
+    })();
+  });
+}
+
+function rowButton(label: string, danger: boolean, action: () => void): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'slot-row';
+  if (danger) button.classList.add('danger-text');
+  button.textContent = label;
+  button.addEventListener('click', action);
+  return button;
+}
+
+function showLibraryActions(game: RecentGame): void {
+  const body = openSheet(game.name);
+  body.append(
+    rowButton('이름 바꾸기', false, () => showRename(game)),
+    rowButton('삭제', true, () => {
+      void (async () => {
+        if (!(await askConfirm(`${game.name}을(를) 목록에서 지울까요? 세이브는 남습니다.`, '지우기'))) return;
+        await removeRecent(game.name);
+        await showLibrary();
+      })();
+    }),
+  );
+}
+
+function libraryRow(game: RecentGame, refresh: () => void): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'recent-row';
+  if (game.thumbnail) {
+    const thumb = document.createElement('img');
+    thumb.className = 'recent-thumb';
+    thumb.src = game.thumbnail;
+    thumb.alt = '';
+    row.append(thumb);
+  }
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'recent-open';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'recent-name';
+  nameEl.textContent = (game.favorite ? '★ ' : '') + game.name;
+  const metaEl = document.createElement('span');
+  metaEl.className = 'recent-meta';
+  const bits: string[] = [];
+  if (game.author) bits.push(game.author);
+  if (game.version) bits.push(game.version);
+  bits.push(new Date(game.time).toLocaleDateString('ko-KR'));
+  metaEl.textContent = bits.join(' · ');
+  open.append(nameEl, metaEl);
+  open.addEventListener('click', () => {
+    closeSheet();
+    void openGameBuffer(new Uint8Array(game.data), game.fileName);
+  });
+
+  const star = document.createElement('button');
+  star.type = 'button';
+  star.className = 'recent-icon';
+  star.textContent = game.favorite ? '★' : '☆';
+  star.title = '즐겨찾기';
+  star.setAttribute('aria-label', '즐겨찾기');
+  star.addEventListener('click', () => {
+    void setFavorite(game.name, !game.favorite).then(() => {
+      game.favorite = !game.favorite;
+      refresh();
+    });
+  });
+
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'recent-icon';
+  more.textContent = '⋯';
+  more.setAttribute('aria-label', '더 보기');
+  more.addEventListener('click', () => showLibraryActions(game));
+
+  row.append(open, star, more);
+  return row;
+}
+
+/** The library: every game, with search, sort, favorites and rename. */
+async function showLibrary(): Promise<void> {
+  const body = openSheet('게임 보관함');
   let games: RecentGame[] = [];
   try {
     games = await listRecent();
@@ -752,66 +982,77 @@ async function showRecent(): Promise<void> {
     sheetNote('아직 연 게임이 없습니다.');
     return;
   }
-  for (const game of games) {
-    const row = document.createElement('div');
-    row.className = 'recent-row';
-    if (game.thumbnail) {
-      const thumb = document.createElement('img');
-      thumb.className = 'recent-thumb';
-      thumb.src = game.thumbnail;
-      thumb.alt = '';
-      row.append(thumb);
-    }
-    const open = document.createElement('button');
-    open.type = 'button';
-    open.className = 'recent-open';
-    const nameEl = document.createElement('span');
-    nameEl.className = 'recent-name';
-    nameEl.textContent = game.name;
-    const metaEl = document.createElement('span');
-    metaEl.className = 'recent-meta';
-    const bits: string[] = [];
-    if (game.author) bits.push(game.author);
-    if (game.version) bits.push(game.version);
-    bits.push(new Date(game.time).toLocaleDateString('ko-KR'));
-    metaEl.textContent = bits.join(' · ');
-    open.append(nameEl, metaEl);
-    open.addEventListener('click', () => {
-      closeSheet();
-      void (async () => {
-        try {
-          const meta = await openBytes(new Uint8Array(game.data), game.fileName);
-          hintEl.textContent = '방금 연 게임: ' + meta.name;
-          await addRecent({
-            ...meta,
-            fileName: game.fileName,
-            data: game.data,
-            thumbnail: game.thumbnail,
-          });
-        } catch (error) {
-          hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
-        }
-      })();
-    });
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'recent-del';
-    del.textContent = '삭제';
-    del.addEventListener('click', () => {
-      void removeRecent(game.name).then(() => showRecent());
-    });
-    row.append(open, del);
-    body.append(row);
+
+  type SortMode = 'recent' | 'name' | 'favorite';
+  let query = '';
+  let sort: SortMode = 'recent';
+
+  const tools = document.createElement('div');
+  tools.className = 'library-tools';
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'library-search';
+  search.placeholder = '이름이나 작가로 찾기';
+  const sortSelect = document.createElement('select');
+  sortSelect.className = 'library-sort';
+  const sorts: [SortMode, string][] = [
+    ['recent', '최근순'],
+    ['name', '이름순'],
+    ['favorite', '즐겨찾기 먼저'],
+  ];
+  for (const [value, label] of sorts) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    sortSelect.append(option);
   }
+  tools.append(search, sortSelect);
+  const list = document.createElement('div');
+  list.className = 'library-list';
+  body.append(tools, list);
+
+  const draw = (): void => {
+    list.replaceChildren();
+    const text = query.trim().toLowerCase();
+    const shown = games.filter(
+      (game) =>
+        !text ||
+        game.name.toLowerCase().includes(text) ||
+        (game.author ?? '').toLowerCase().includes(text),
+    );
+    shown.sort((a, b) => {
+      if (sort === 'name') return a.name.localeCompare(b.name, 'ko');
+      if (sort === 'favorite') return Number(b.favorite ?? false) - Number(a.favorite ?? false) || b.time - a.time;
+      return b.time - a.time;
+    });
+    if (shown.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'sheet-empty';
+      empty.textContent = '찾는 게임이 없습니다.';
+      list.append(empty);
+      return;
+    }
+    for (const game of shown) list.append(libraryRow(game, draw));
+  };
+  search.addEventListener('input', () => {
+    query = search.value;
+    draw();
+  });
+  sortSelect.addEventListener('change', () => {
+    sort = sortSelect.value as SortMode;
+    draw();
+  });
+  draw();
+
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'mini-btn';
   clear.textContent = '목록 모두 지우기';
   clear.addEventListener('click', () => {
     void (async () => {
-      if (!(await askConfirm('최근 목록을 모두 지울까요?', '지우기'))) return;
+      if (!(await askConfirm('게임 목록을 모두 지울까요? 세이브는 남습니다.', '지우기'))) return;
       await clearRecent();
-      await showRecent();
+      await showLibrary();
     })();
   });
   body.append(clear);
@@ -887,11 +1128,11 @@ function fromBase64(text: string): Uint8Array {
   return data;
 }
 
-function saveSnapshot(slot: Slot, silent = false): void {
+function makeState(): SavedState | null {
   try {
     const cpu = boy.cpu.saveState();
     const display = boy.display.saveState();
-    const state: SavedState = {
+    return {
       v: 1,
       game: currentGame,
       time: Date.now(),
@@ -900,6 +1141,15 @@ function saveSnapshot(slot: Slot, silent = false): void {
       eeprom: toBase64(boy.eeprom),
       fxSave: hasFxData ? toBase64(boy.fxSave) : null,
     };
+  } catch {
+    return null;
+  }
+}
+
+function saveSnapshot(slot: Slot, silent = false): void {
+  try {
+    const state = makeState();
+    if (!state) throw new Error('state');
     localStorage.setItem(stateKey(currentGame, slot), JSON.stringify(state));
     if (!silent) hintEl.textContent = `${SLOT_NAMES[slot]}에 저장했습니다: ${currentGame}`;
   } catch {
@@ -923,6 +1173,43 @@ function applySnapshot(state: SavedState): boolean {
   boy.display.dirty = true;
   draw();
   return true;
+}
+
+/* Rewind ------------------------------------------------------------- */
+
+/** A short history of states, so a mistake can be taken back. */
+const rewindStack: SavedState[] = [];
+const REWIND_MAX = 20;
+const REWIND_EVERY = 30;
+let rewindCounter = 0;
+
+function pushRewind(): void {
+  const state = makeState();
+  if (!state) return;
+  rewindStack.push(state);
+  if (rewindStack.length > REWIND_MAX) rewindStack.shift();
+  rewindButton.disabled = false;
+}
+
+function clearRewind(): void {
+  rewindStack.length = 0;
+  rewindCounter = 0;
+  rewindButton.disabled = true;
+}
+
+function rewind(): void {
+  const state = rewindStack.pop();
+  if (!state) {
+    hintEl.textContent = '되돌릴 기록이 없습니다.';
+    return;
+  }
+  if (!applySnapshot(state)) {
+    clearRewind();
+    hintEl.textContent = '되감기를 취소했습니다.';
+    return;
+  }
+  hintEl.textContent = '되감았습니다. 위로 = 계속 진행';
+  rewindButton.disabled = rewindStack.length === 0;
 }
 
 function loadSnapshot(slot: Slot, silent = false): void {
@@ -1129,7 +1416,8 @@ function captureScreen(): void {
   body.append(img, link, note);
 }
 
-document.getElementById('recent')!.addEventListener('click', () => void showRecent());
+document.getElementById('recent')!.addEventListener('click', () => void showLibrary());
+document.getElementById('rewind')!.addEventListener('click', rewind);
 document.getElementById('save-state')!.addEventListener('click', () => showSlots('save'));
 document.getElementById('load-state')!.addEventListener('click', () => showSlots('load'));
 document.getElementById('shot')!.addEventListener('click', captureScreen);
@@ -1157,6 +1445,260 @@ document.getElementById('reset')!.addEventListener('click', () => {
   draw();
 });
 
+/* ------------------------------------------------------------------ */
+/* Control settings                                                   */
+/* ------------------------------------------------------------------ */
+
+function showControlsSettings(): void {
+  const body = openSheet('조작 설정');
+
+  const slider = (
+    label: string,
+    min: number,
+    max: number,
+    step: number,
+    value: number,
+    onInput: (value: number) => void,
+  ): HTMLElement => {
+    const row = document.createElement('label');
+    row.className = 'setting-row';
+    const text = document.createElement('span');
+    text.textContent = label;
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = String(min);
+    input.max = String(max);
+    input.step = String(step);
+    input.value = String(value);
+    const out = document.createElement('span');
+    out.className = 'setting-value';
+    out.textContent = String(value);
+    input.addEventListener('input', () => {
+      out.textContent = input.value;
+      onInput(Number(input.value));
+    });
+    row.append(text, input, out);
+    return row;
+  };
+
+  const toggle = (label: string, value: boolean, onChange: (on: boolean) => void): HTMLElement => {
+    const row = document.createElement('div');
+    row.className = 'setting-row';
+    const text = document.createElement('span');
+    text.textContent = label;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mini-btn';
+    const paint = (on: boolean): void => {
+      button.textContent = on ? '켜짐' : '꺼짐';
+      button.setAttribute('aria-pressed', String(on));
+    };
+    paint(value);
+    button.addEventListener('click', () => {
+      const on = button.getAttribute('aria-pressed') !== 'true';
+      paint(on);
+      onChange(on);
+    });
+    row.append(text, button);
+    return row;
+  };
+
+  body.append(
+    slider('버튼 크기', 80, 140, 5, padScale, (value) => {
+      padScale = value;
+      applyControls();
+    }),
+    slider('버튼 투명도', 40, 100, 5, padOpacity, (value) => {
+      padOpacity = value;
+      applyControls();
+    }),
+    toggle('버튼 좌우 바꾸기', hand === 'left', (on) => {
+      hand = on ? 'left' : 'right';
+      applyControls();
+    }),
+    toggle('진동', vibrateOn, (on) => {
+      vibrateOn = on;
+      applyControls();
+      buzz(12);
+    }),
+    toggle('A·B 연사', turbo, (on) => {
+      turbo = on;
+      applyControls();
+    }),
+    toggle('절전 모드', powerSaver, (on) => {
+      powerSaver = on;
+      applyControls();
+    }),
+  );
+  const note = document.createElement('p');
+  note.className = 'sheet-note';
+  note.textContent = '절전 모드는 화면 그리기 횟수를 줄입니다. 게임 속도는 그대로입니다.';
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'mini-btn';
+  back.textContent = '일시정지 메뉴로';
+  back.addEventListener('click', showPauseMenu);
+  body.append(note, back);
+}
+
+/* ------------------------------------------------------------------ */
+/* Developer tools                                                    */
+/* ------------------------------------------------------------------ */
+
+let devTimer = 0;
+
+function hexNum(value: number, digits = 2): string {
+  return '0x' + value.toString(16).toUpperCase().padStart(digits, '0');
+}
+
+function dumpBytes(bytes: Uint8Array, base: number, rows: number): string {
+  const lines: string[] = [];
+  for (let r = 0; r < rows; r++) {
+    const start = base + r * 16;
+    if (start >= bytes.length) break;
+    const parts: string[] = [];
+    let ascii = '';
+    for (let i = 0; i < 16; i++) {
+      const at = start + i;
+      if (at < bytes.length) {
+        const value = bytes[at];
+        parts.push(value.toString(16).toUpperCase().padStart(2, '0'));
+        ascii += value >= 32 && value < 127 ? String.fromCharCode(value) : '.';
+      } else {
+        parts.push('  ');
+        ascii += ' ';
+      }
+    }
+    lines.push(hexNum(start, 4) + '  ' + parts.join(' ') + '  ' + ascii);
+  }
+  return lines.join('\n');
+}
+
+function showDevTools(): void {
+  setRunning(false);
+  const body = openSheet('개발자 도구');
+
+  const status = document.createElement('p');
+  status.className = 'dev-status';
+
+  const stepRow = document.createElement('div');
+  stepRow.className = 'dev-row';
+  const stepFrame = document.createElement('button');
+  stepFrame.type = 'button';
+  stepFrame.className = 'mini-btn';
+  stepFrame.textContent = '1프레임';
+  const resume = document.createElement('button');
+  resume.type = 'button';
+  resume.className = 'mini-btn';
+  resume.textContent = '계속하기';
+  stepRow.append(stepFrame, resume);
+
+  const dis = document.createElement('pre');
+  dis.className = 'hexdump';
+
+  const memRow = document.createElement('div');
+  memRow.className = 'dev-row';
+  const areaSelect = document.createElement('select');
+  areaSelect.className = 'library-sort';
+  for (const [value, label] of [
+    ['ram', 'RAM'],
+    ['eeprom', 'EEPROM'],
+    ['flash', '플래시'],
+  ] as const) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    areaSelect.append(option);
+  }
+  const addrInput = document.createElement('input');
+  addrInput.className = 'dev-addr';
+  addrInput.value = '0x0100';
+  const down = document.createElement('button');
+  down.type = 'button';
+  down.className = 'mini-btn';
+  down.textContent = '−0x60';
+  const up = document.createElement('button');
+  up.type = 'button';
+  up.className = 'mini-btn';
+  up.textContent = '+0x60';
+  memRow.append(areaSelect, addrInput, down, up);
+
+  const mem = document.createElement('pre');
+  mem.className = 'hexdump';
+
+  let area: 'ram' | 'eeprom' | 'flash' = 'ram';
+  let base = 0x100;
+
+  const bytesOf = (): Uint8Array =>
+    area === 'ram' ? boy.cpu.mem : area === 'eeprom' ? boy.eeprom : boy.cpu.flash;
+
+  const refresh = (): void => {
+    const cpu = boy.cpu;
+    status.textContent = `PC ${hexNum(cpu.pc, 4)} · SP ${hexNum(cpu.sp, 4)} · SREG 0b${cpu.sreg
+      .toString(2)
+      .padStart(8, '0')} · ${cpu.cycles.toLocaleString('ko-KR')} 사이클`;
+    let addr = cpu.pc & 0xfffe;
+    const lines: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const ins = disassemble(cpu.flash, addr);
+      lines.push(`${i === 0 ? '▶' : ' '} ${hexNum(addr, 4)}  ${ins.text}`);
+      addr = (addr + ins.size) & 0x7ffe;
+    }
+    dis.textContent = lines.join('\n');
+    const bytes = bytesOf();
+    base = Math.max(0, Math.min(base, Math.max(0, bytes.length - 0x60))) & 0xffff;
+    addrInput.value = hexNum(base, 4);
+    mem.textContent = dumpBytes(bytes, base & ~0xf, 6);
+  };
+
+  stepFrame.addEventListener('click', () => {
+    boy.beginAudioFrame();
+    boy.runFrame(CYCLES_PER_FRAME);
+    boy.endAudioFrame();
+    boy.display.dirty = true;
+    draw();
+    refresh();
+  });
+  resume.addEventListener('click', () => {
+    setRunning(true);
+    closeSheet();
+  });
+  areaSelect.addEventListener('change', () => {
+    area = areaSelect.value as typeof area;
+    base = area === 'ram' ? 0x100 : 0;
+    refresh();
+  });
+  addrInput.addEventListener('change', () => {
+    const parsed = Number.parseInt(addrInput.value.replace(/^0x/i, ''), 16);
+    if (Number.isFinite(parsed)) base = parsed;
+    refresh();
+  });
+  down.addEventListener('click', () => {
+    base = Math.max(0, base - 0x60);
+    refresh();
+  });
+  up.addEventListener('click', () => {
+    base += 0x60;
+    refresh();
+  });
+
+  body.append(status, stepRow, dis, memRow, mem);
+  const note = document.createElement('p');
+  note.className = 'sheet-note';
+  note.textContent = '프로그램 카운터 주변의 코드와 메모리입니다. 1프레임씩 실행할 수 있습니다.';
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'mini-btn';
+  back.textContent = '일시정지 메뉴로';
+  back.addEventListener('click', showPauseMenu);
+  body.append(note, back);
+  refresh();
+  window.clearInterval(devTimer);
+  devTimer = window.setInterval(() => {
+    if (!sheetEl.hidden) refresh();
+  }, 500);
+}
+
 function setRunning(next: boolean): void {
   running = next;
   if (!next) buzzer.stop();
@@ -1175,7 +1717,13 @@ function showPauseMenu(): void {
     }],
     ['상태 저장', () => showSlots('save')],
     ['상태 불러오기', () => showSlots('load')],
+    ['되감기', () => {
+      rewind();
+      closeSheet();
+    }],
     ['화면 캡처', () => captureScreen()],
+    ['조작 설정', () => showControlsSettings()],
+    ['개발자 도구', () => showDevTools()],
     ['처음부터 다시', () => {
       boy.powerOn();
       buzzer.stop();
@@ -1235,6 +1783,8 @@ function tick(now: number): void {
   lastTime = now;
 
   if (running) {
+    // Turbo needs a new button mask every frame.
+    if (turbo) applyButtons();
     accumulator += elapsed * speed;
     let steps = 0;
     const maxSteps = Math.ceil(4 * speed);
@@ -1246,9 +1796,19 @@ function tick(now: number): void {
       accumulator -= FRAME_MS;
       steps++;
       frameCounter++;
+      rewindCounter++;
+      if (rewindCounter >= REWIND_EVERY) {
+        rewindCounter = 0;
+        pushRewind();
+      }
     }
     if (accumulator > FRAME_MS * (4 + speed)) accumulator = 0;
-    draw();
+    if (powerSaver) {
+      drawTick = !drawTick;
+      if (drawTick) draw();
+    } else {
+      draw();
+    }
   }
 
   fpsTimer += elapsed;
@@ -1263,8 +1823,15 @@ document.addEventListener('visibilitychange', () => {
   lastTime = performance.now();
   accumulator = 0;
   if (document.hidden) {
+    if (running) {
+      pausedByHide = true;
+      setRunning(false);
+    }
     saveAutoState();
     buzzer.stop();
+  } else if (pausedByHide) {
+    pausedByHide = false;
+    setRunning(true);
   }
 });
 
@@ -1282,6 +1849,44 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     });
   });
 }
+
+/* Bridge for the Android shell: open a shared file, stop in background. */
+
+type BridgeWindow = Window & {
+  arduboyOpenGame?: (name: string, base64: string) => void;
+  arduboyAppPause?: () => void;
+  arduboyAppResume?: () => void;
+};
+
+const bridge = window as BridgeWindow;
+
+bridge.arduboyOpenGame = (name: string, base64: string): void => {
+  void (async () => {
+    try {
+      await openGameBuffer(fromBase64(base64), name);
+    } catch (error) {
+      hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
+    }
+  })();
+};
+
+bridge.arduboyAppPause = (): void => {
+  if (running) {
+    pausedByHide = true;
+    setRunning(false);
+  }
+  saveAutoState();
+  buzzer.stop();
+};
+
+bridge.arduboyAppResume = (): void => {
+  lastTime = performance.now();
+  accumulator = 0;
+  if (pausedByHide) {
+    pausedByHide = false;
+    setRunning(true);
+  }
+};
 
 if (import.meta.env.DEV) {
   (window as unknown as { arduboy: Arduboy }).arduboy = boy;
