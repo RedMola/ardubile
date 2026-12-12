@@ -682,6 +682,7 @@ function captureThumbnail(name: string, entry: RecentEntry): void {
 
 /** Opens game bytes from any source and files them in the library. */
 async function openGameBuffer(buffer: Uint8Array, fileName: string): Promise<void> {
+  closeSheet();
   const meta = await openBytes(buffer, fileName);
   const entry: RecentEntry = { ...meta, fileName, data: buffer.slice().buffer };
   try {
@@ -711,32 +712,34 @@ function saveAutoState(): void {
   }
 }
 
-/** Continue the last game, or start the demo. */
-async function boot(): Promise<void> {
+/** Runs a game chosen in the library and continues its auto save. */
+async function openFromLibrary(game: RecentGame): Promise<void> {
+  closeSheet();
   try {
-    const last = localStorage.getItem(LAST_GAME_KEY);
-    if (last) {
-      const games = await listRecent();
-      const entry = games.find((game) => game.name === last);
-      if (entry) {
-        const meta = await openBytes(new Uint8Array(entry.data), entry.fileName);
-        const text = stateText(meta.name, 'auto');
-        if (text) {
-          try {
-            const state = JSON.parse(text) as SavedState;
-            if (state.game === meta.name) applySnapshot(state);
-          } catch {
-            /* start the game from the beginning */
-          }
+    const meta = await openBytes(new Uint8Array(game.data), game.fileName);
+    const text = stateText(meta.name, 'auto');
+    if (text) {
+      try {
+        const state = JSON.parse(text) as SavedState;
+        if (state.game === meta.name && applySnapshot(state)) {
+          hintEl.textContent = '이어서 시작: ' + meta.name;
+          return;
         }
-        hintEl.textContent = '이어서 시작: ' + meta.name;
-        return;
+      } catch {
+        /* start the game from the beginning */
       }
     }
-  } catch {
-    /* fall through to the demo */
+    hintEl.textContent = '게임 실행: ' + meta.name;
+  } catch (error) {
+    hintEl.textContent = '게임을 열지 못했습니다: ' + (error as Error).message;
   }
-  startGame(demoHex, 'demo');
+}
+
+/** Start with the game library in front of the demo. */
+async function boot(): Promise<void> {
+  startGame(demoHex, '데모 게임');
+  hintEl.textContent = '보관함에서 게임을 누르면 실행됩니다.';
+  await showLibrary();
 }
 
 /* ------------------------------------------------------------------ */
@@ -940,8 +943,7 @@ function libraryRow(game: RecentGame, refresh: () => void): HTMLElement {
   metaEl.textContent = bits.join(' · ');
   open.append(nameEl, metaEl);
   open.addEventListener('click', () => {
-    closeSheet();
-    void openGameBuffer(new Uint8Array(game.data), game.fileName);
+    void openFromLibrary(game);
   });
 
   const star = document.createElement('button');
@@ -968,6 +970,15 @@ function libraryRow(game: RecentGame, refresh: () => void): HTMLElement {
   return row;
 }
 
+function openFileButton(): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'mini-btn strong';
+  button.textContent = '게임 파일 열기';
+  button.addEventListener('click', () => fileInput.click());
+  return button;
+}
+
 /** The library: every game, with search, sort, favorites and rename. */
 async function showLibrary(): Promise<void> {
   const body = openSheet('게임 보관함');
@@ -979,7 +990,8 @@ async function showLibrary(): Promise<void> {
     return;
   }
   if (games.length === 0) {
-    sheetNote('아직 연 게임이 없습니다.');
+    sheetNote('아직 연 게임이 없습니다. 게임 파일을 열어 보세요.');
+    body.append(openFileButton());
     return;
   }
 
@@ -1044,6 +1056,7 @@ async function showLibrary(): Promise<void> {
   });
   draw();
 
+  body.append(openFileButton());
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'mini-btn';
