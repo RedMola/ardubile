@@ -9,8 +9,6 @@
   --muted: #8b95a6;
   --accent: #7cc4ff;
   --oled: #0a0d12;
-  --lit: #e9f4ff;
-  --dark: #080b10;
   --glow: rgba(124, 196, 255, 0.35);
 }
 
@@ -38,8 +36,6 @@
   --muted: #7fae90;
   --accent: #5ef08a;
   --oled: #04120a;
-  --lit: #7dffa1;
-  --dark: #04120a;
   --glow: rgba(94, 240, 138, 0.3);
 }
 
@@ -53,8 +49,6 @@
   --muted: #b08a58;
   --accent: #ffb443;
   --oled: #0f0803;
-  --lit: #ffc061;
-  --dark: #0f0803;
   --glow: rgba(255, 180, 67, 0.3);
 }
 
@@ -210,6 +204,37 @@ body {
   inset: 10px;
   border-radius: 4px;
   background: linear-gradient(120deg, rgba(255, 255, 255, 0.06), transparent 45%);
+}
+
+/* LCD filters sit above the canvas and never take input. */
+.screen-fx {
+  pointer-events: none;
+  position: absolute;
+  inset: 10px;
+  border-radius: 4px;
+}
+
+.screen-frame[data-lcd="scan"] .screen-fx {
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.42) 0 1px,
+    rgba(0, 0, 0, 0) 1px 3px
+  );
+}
+
+.screen-frame[data-lcd="grid"] .screen-fx {
+  background-image:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.28) 0 1px, rgba(0, 0, 0, 0) 1px 4px),
+    repeating-linear-gradient(180deg, rgba(0, 0, 0, 0.28) 0 1px, rgba(0, 0, 0, 0) 1px 4px);
+}
+
+.screen-frame[data-lcd="soft"] #screen {
+  filter: blur(0.6px) drop-shadow(0 0 6px var(--glow));
+  image-rendering: auto;
+}
+
+.screen-frame[data-lcd="soft"] .screen-fx {
+  background: radial-gradient(120% 130% at 50% 0%, rgba(255, 255, 255, 0.09), transparent 62%);
 }
 
 .controls {

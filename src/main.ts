@@ -47,6 +47,9 @@ const soundButton = document.getElementById('sound') as HTMLButtonElement;
 const volumeInput = document.getElementById('volume') as HTMLInputElement;
 const speedSelect = document.getElementById('speed') as HTMLSelectElement;
 const themeSelect = document.getElementById('theme') as HTMLSelectElement;
+const screenColorSelect = document.getElementById('screen-color') as HTMLSelectElement;
+const lcdSelect = document.getElementById('screen-lcd') as HTMLSelectElement;
+const screenFrame = document.querySelector('.screen-frame') as HTMLElement;
 const sheetEl = document.getElementById('sheet') as HTMLElement;
 const sheetTitle = document.getElementById('sheet-title') as HTMLElement;
 const sheetBody = document.getElementById('sheet-body') as HTMLElement;
@@ -70,7 +73,7 @@ buzzer.enabled = soundOn;
 buzzer.setVolume(volume / 100);
 volumeInput.value = String(volume);
 
-const SPEEDS = [0.5, 1, 1.5, 2];
+const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 let speed = 1;
 try {
   const savedSpeed = Number(localStorage.getItem('arduboy-speed'));
@@ -96,24 +99,10 @@ function colorOf(value: string): number[] | null {
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 }
 
-/** The screen colours live in CSS, so every theme can tint the OLED. */
-function readScreenColors(): void {
-  const style = getComputedStyle(document.documentElement);
-  const lit = colorOf(style.getPropertyValue('--lit'));
-  const dark = colorOf(style.getPropertyValue('--dark'));
-  if (lit) LIT = lit;
-  if (dark) DARK = dark;
-}
-
-function applyTheme(name: string, redraw = true): void {
+function applyTheme(name: string): void {
   theme = THEMES.includes(name) ? name : 'dark';
   document.documentElement.dataset.theme = theme;
   themeSelect.value = theme;
-  readScreenColors();
-  if (redraw) {
-    boy.display.dirty = true;
-    draw();
-  }
   try {
     localStorage.setItem('arduboy-theme', theme);
   } catch {
@@ -122,6 +111,56 @@ function applyTheme(name: string, redraw = true): void {
 }
 
 themeSelect.addEventListener('change', () => applyTheme(themeSelect.value));
+
+/* The OLED tint and LCD filter are separate from the console theme. */
+const SCREEN_COLORS: Record<string, { lit: string; dark: string }> = {
+  white: { lit: '#e9f4ff', dark: '#080b10' },
+  green: { lit: '#7dffa1', dark: '#04120a' },
+  amber: { lit: '#ffc061', dark: '#0f0803' },
+  blue: { lit: '#8fd0ff', dark: '#040f18' },
+  violet: { lit: '#dcb6ff', dark: '#0c0714' },
+};
+const LCD_FILTERS = ['none', 'scan', 'grid', 'soft'];
+let screenColor = 'white';
+let lcdFilter = 'none';
+try {
+  const savedColor = localStorage.getItem('arduboy-screen-color');
+  if (savedColor && savedColor in SCREEN_COLORS) screenColor = savedColor;
+  const savedLcd = localStorage.getItem('arduboy-screen-lcd');
+  if (savedLcd && LCD_FILTERS.includes(savedLcd)) lcdFilter = savedLcd;
+} catch {
+  /* ignore */
+}
+
+function applyScreen(redraw = true): void {
+  const palette = SCREEN_COLORS[screenColor] ?? SCREEN_COLORS.white;
+  LIT = colorOf(palette.lit) ?? LIT;
+  DARK = colorOf(palette.dark) ?? DARK;
+  canvas.style.setProperty('--glow', `rgba(${LIT[0]}, ${LIT[1]}, ${LIT[2]}, 0.35)`);
+  screenFrame.dataset.lcd = lcdFilter;
+  screenColorSelect.value = screenColor;
+  lcdSelect.value = lcdFilter;
+  if (redraw) {
+    boy.display.dirty = true;
+    draw();
+  }
+  try {
+    localStorage.setItem('arduboy-screen-color', screenColor);
+    localStorage.setItem('arduboy-screen-lcd', lcdFilter);
+  } catch {
+    /* ignore */
+  }
+}
+
+screenColorSelect.addEventListener('change', () => {
+  screenColor = screenColorSelect.value in SCREEN_COLORS ? screenColorSelect.value : 'white';
+  applyScreen();
+});
+
+lcdSelect.addEventListener('change', () => {
+  lcdFilter = LCD_FILTERS.includes(lcdSelect.value) ? lcdSelect.value : 'none';
+  applyScreen();
+});
 
 let running = true;
 let eepromSaveTimer = 0;
@@ -1198,7 +1237,7 @@ function tick(now: number): void {
   if (running) {
     accumulator += elapsed * speed;
     let steps = 0;
-    const maxSteps = Math.ceil(3 * speed);
+    const maxSteps = Math.ceil(4 * speed);
     while (accumulator >= FRAME_MS && steps < maxSteps) {
       boy.beginAudioFrame();
       boy.runFrame(CYCLES_PER_FRAME);
@@ -1208,7 +1247,7 @@ function tick(now: number): void {
       steps++;
       frameCounter++;
     }
-    if (accumulator > FRAME_MS * (3 + speed)) accumulator = 0;
+    if (accumulator > FRAME_MS * (4 + speed)) accumulator = 0;
     draw();
   }
 
@@ -1231,7 +1270,8 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('pagehide', saveAutoState);
 
-applyTheme(theme, false);
+applyTheme(theme);
+applyScreen(false);
 void boot();
 requestAnimationFrame(tick);
 

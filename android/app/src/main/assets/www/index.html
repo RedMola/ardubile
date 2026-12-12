@@ -10,8 +10,8 @@
     <title>아두보이 에뮬레이터</title>
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
-    <script type="module" crossorigin src="./assets/index-x9CBNcVy.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CGV9dXYb.css">
+    <script type="module" crossorigin src="./assets/index-DI5a6XN-.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-bCpydyPd.css">
   </head>
   <body>
     <div class="app">
@@ -36,6 +36,7 @@
       <main class="device" id="device">
         <div class="screen-frame">
           <canvas id="screen" width="128" height="64" aria-label="아두보이 화면"></canvas>
+          <div class="screen-fx" aria-hidden="true"></div>
           <div class="screen-shine"></div>
         </div>
 
@@ -64,10 +65,15 @@
         <div class="status-tools">
           <label class="mini" for="speed">배속
             <select id="speed">
+              <option value="0.25">0.25x</option>
               <option value="0.5">0.5x</option>
+              <option value="0.75">0.75x</option>
               <option value="1" selected>1x</option>
+              <option value="1.25">1.25x</option>
               <option value="1.5">1.5x</option>
               <option value="2">2x</option>
+              <option value="3">3x</option>
+              <option value="4">4x</option>
             </select>
           </label>
           <span id="fps">0 fps</span>
@@ -75,12 +81,29 @@
       </footer>
 
       <div class="tools">
-        <label class="mini" for="theme">테마
+        <label class="mini" for="theme">게임기
           <select id="theme">
             <option value="dark">기본</option>
             <option value="light">라이트</option>
             <option value="green">그린</option>
             <option value="amber">앰버</option>
+          </select>
+        </label>
+        <label class="mini" for="screen-color">화면색
+          <select id="screen-color">
+            <option value="white">흰색</option>
+            <option value="green">녹색</option>
+            <option value="amber">앰버</option>
+            <option value="blue">파랑</option>
+            <option value="violet">보라</option>
+          </select>
+        </label>
+        <label class="mini" for="screen-lcd">LCD
+          <select id="screen-lcd">
+            <option value="none">없음</option>
+            <option value="scan">스캔라인</option>
+            <option value="grid">픽셀 격자</option>
+            <option value="soft">부드럽게</option>
           </select>
         </label>
         <button id="recent" class="mini-btn" type="button">최근 게임</button>
